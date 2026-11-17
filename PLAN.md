@@ -16,7 +16,7 @@ Each person also owns one section of the shared report.
 ## Everyone
 
 - [ ] Complete Parts 0–3 on your own
-- [ ] Push your results and logs to `results/<your-name>/`
+- [ ] Push your logs, screenshots and figures to `team/<your-name>/` (note: `results/` is git-ignored, it's script output)
 - [ ] Write your report section directly in the shared Quanta document (suggested by Wanghley)
 - [ ] Review the final assembled report
 
@@ -27,6 +27,43 @@ Each person also owns one section of the shared report.
 
 ## How we work in this repo
 
-- Work on your own branch (`git checkout -b <your-name>`) and open a Pull Request to `main`.
-- Each owner has a GitHub Issue for their section. Use it to post progress and questions.
-- Don't commit large generated files (`obj_dir/`, big checkpoints).
+### Branches and Pull Requests
+
+- Never push to `main`. Create a branch, push it, and open a Pull Request.
+- Branch names: `<type>/<your-name>-<topic>`, e.g. `feat/kevin-balanced-masks`, `docs/sherry-part0-screenshots`.
+- Every PR needs **one approval** from a teammate before it's merged. The author merges after approval.
+- PRs are **squash-merged**, so the PR title becomes the commit on `main`. The PR title must follow Conventional Commits (below).
+- Link the PR to your issue with `Closes #<n>` or `Refs #<n>` in the description.
+- Keep PRs small and focused. Several small PRs are easier to review than one large one.
+- Before pushing, pull the latest `main` into your branch (`git pull origin main`) and check that the simulation still runs.
+
+### Conventional Commits
+
+Format: `<type>(<optional scope>): <short summary in imperative mood>`
+
+| Type       | Use for |
+|------------|---------|
+| `feat`     | New functionality (RTL, scripts, masks) |
+| `fix`      | Bug fixes |
+| `docs`     | Plan, README, notes |
+| `test`     | Testbenches and test scripts |
+| `refactor` | Code changes that don't change behaviour |
+| `perf`     | Latency or throughput improvements |
+| `chore`    | Housekeeping: `.gitignore`, environment, repo settings |
+| `data`     | Logs, figures and results added under `team/` |
+
+Suggested scopes: `rtl`, `tb`, `python`, `prune`, `quant`, `plan`.
+
+Examples:
+```
+feat(prune): add custom balanced head mask
+fix(rtl): correct softmax accumulator width
+data(quant): add per-channel vs per-tensor accuracy logs
+docs(plan): add Quanta link
+```
+
+### What not to commit
+
+- Generated files: `obj_dir/`, `weights/`, `weights_float/`, `results/` (already in `.gitignore`).
+- Large files (more than ~10 MB). Share them through the Quanta document or a drive link instead.
+- Secrets and personal tokens.
