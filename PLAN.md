@@ -75,7 +75,7 @@ Format: `<type>(<optional scope>): <short summary in imperative mood>`
 | `chore`    | Housekeeping: `.gitignore`, environment, repo settings |
 | `data`     | Logs, figures and results added under `team/` |
 
-Suggested scopes: `rtl`, `tb`, `python`, `prune`, `quant`, `plan`.
+Suggested scopes: `rtl`, `tb`, `python`, `prune`, `quant`, `report`, `plan`.
 
 Examples:
 ```
