@@ -17,13 +17,36 @@ Each person also owns one section of the shared report.
 
 - [ ] Complete Parts 0–3 on your own
 - [ ] Push your logs, screenshots and figures to `team/<your-name>/` (note: `results/` is git-ignored, it's script output)
-- [ ] Write your report section directly in the shared Quanta document (suggested by Wanghley)
+- [ ] Write your report section in `report/report.qmd` (Quarto) and open a PR for it
 - [ ] Review the final assembled report
 
 ## Where things live
 
-- **Report:** the shared Quanta document. All writing happens there, not in this repo.
-- **Code, results, logs, figures:** this repo.
+- **Report:** [`report/report.qmd`](report/report.qmd), written in [Quarto](https://quarto.org) (template by Wanghley). Figures go in `report/figures/`.
+  Render it from the repo root with `quarto render report/report.qmd`.
+- **Logs, screenshots, raw results:** `team/<your-name>/`.
+- **Code:** `rtl/`, `tb/`, `python/`.
+
+### Who edits which section of `report.qmd`
+
+| Section in `report.qmd` | Owner |
+|-------------------------|-------|
+| Executive summary, At a glance | Sherry |
+| 1. Baseline & setup | Sherry |
+| 2. Understand the hardware: block diagrams | Wanghley |
+| 2. Understand the hardware: cycle counts and timing | Joaquin |
+| 3. Attention-head pruning | Kevin |
+| 4. INT8 quantization | Giovanni |
+| 5. Final comparison | *TBD* |
+| 6. Contributions & limitations (conclusion) | Sherry |
+| Final assembly, consistency pass, final render | Sherry |
+
+### Avoiding conflicts in `report.qmd`
+
+Five people are editing one file, so:
+- Only edit your own section. To change someone else's, comment on their PR or issue.
+- Pull `main` before you start writing (`git pull origin main`), and open small PRs often instead of one large PR at the end.
+- Don't commit the rendered `report.html` or `report.pdf` in your PR. They conflict on every merge. Sherry renders and commits them at the end.
 
 ## How we work in this repo
 
@@ -59,11 +82,11 @@ Examples:
 feat(prune): add custom balanced head mask
 fix(rtl): correct softmax accumulator width
 data(quant): add per-channel vs per-tensor accuracy logs
-docs(plan): add Quanta link
+docs(report): add head-importance figure to pruning section
 ```
 
 ### What not to commit
 
 - Generated files: `obj_dir/`, `weights/`, `weights_float/`, `results/` (already in `.gitignore`).
-- Large files (more than ~10 MB). Share them through the Quanta document or a drive link instead.
+- Large files (more than ~10 MB). Share them through a drive link instead.
 - Secrets and personal tokens.
