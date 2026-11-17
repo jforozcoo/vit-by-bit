@@ -17,8 +17,13 @@ Each person also owns one section of the shared report.
 
 - [ ] Complete Parts 0–3 on your own
 - [ ] Push your results and logs to `results/<your-name>/`
-- [ ] Put your finished report section, ready to include, in `report/<section>/`
+- [ ] Write your report section directly in the shared Quanta document (suggested by Wanghley)
 - [ ] Review the final assembled report
+
+## Where things live
+
+- **Report:** the shared Quanta document. All writing happens there, not in this repo.
+- **Code, results, logs, figures:** this repo.
 
 ## How we work in this repo
 
