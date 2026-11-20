@@ -6,6 +6,8 @@
 #            .txt; a path to a file in head_masks/ works too. The simulation only reads masks
 #            from head_masks/, and only those that python/export_rtl_data.py has exported.
 #   --int8   use the LINEAR_INT8 build (INT8 linear layers, 4 linear units per layer)
+#   --monarch  Part 4: MonarchAttention instead of softmax attention; needs an export made
+#            with python/export_rtl_data.py --monarch B (the block size B is read from it)
 # The script can be started from any directory; it always works in its own folder. It exits
 # with status 0 only when the simulation reports RESULT: PASS.
 #
@@ -26,9 +28,11 @@ MASK_GIVEN=""
 MASK_DIR=""
 BUILD=build_16bit
 DEFINES=""
+MONARCH=""
 for arg in "$@"; do
     case "$arg" in
         --int8) BUILD=build_int8; DEFINES="+define+LINEAR_INT8"; continue ;;
+        --monarch) MONARCH=1; continue ;;
         -h|--help) sed -n '2,/^set -e/p' "$0" | grep '^#'; exit 0 ;;
         -*) echo "unknown option: $arg (see ./run_sim.sh --help)"; exit 1 ;;
     esac
@@ -96,6 +100,23 @@ if [ "head_masks/$CASE.txt" -nt "$GOLDEN/$CASE/golden_logits.txt" ]; then
 fi
 if [ weights_float/source.txt -nt data/source.txt ]; then
     export_again "weights_float/ ($(cat weights_float/source.txt)) changed after the last export."
+fi
+
+# Part 4: MonarchAttention. The block size comes from the export (export_rtl_data.py
+# --monarch B notes it in source.txt), so the build and the golden outputs always agree.
+MON_B="$(grep -o 'MonarchAttention block [0-9]*' "$GOLDEN/source.txt" | grep -o '[0-9]*$' || true)"
+if [ -n "$MONARCH" ]; then
+    if [ -z "$MON_B" ]; then
+        echo "--monarch needs golden outputs of MonarchAttention: export with"
+        echo "  $EXPORT --monarch 5"
+        exit 1
+    fi
+    BUILD="${BUILD}_monarch$MON_B"
+    DEFINES="$DEFINES +define+MONARCH_ATTN +define+MON_B=$MON_B"
+elif [ -n "$MON_B" ]; then
+    echo "The last export holds MonarchAttention golden outputs (block $MON_B): add --monarch,"
+    echo "or export again without --monarch."
+    exit 1
 fi
 
 if ! command -v verilator >/dev/null 2>&1; then

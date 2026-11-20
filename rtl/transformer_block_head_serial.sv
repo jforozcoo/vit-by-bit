@@ -51,6 +51,27 @@
 //
 // There is no output projection after attention: the concatenated head outputs are added
 // to the residual directly.
+//
+// MONARCH_ATTN build (Part 4): states H2 .. H6 are replaced by one-step MonarchAttention
+// (Yaras et al., arXiv 2505.18698), the same arithmetic as FixedPointViT.monarch_attention
+// in python/vit_fixed.py. The T tokens form MM = T / MB blocks of MB = MON_B consecutive
+// tokens: token t = k * MB + j is position j of block k. The 50 x 50 attention matrix is never
+// formed; the query of token (l, j) attends with weight L[l, j, k] * R[k, j, i] to token (k, i).
+//
+//   state  computes                                                   cycles  multipliers
+//   M1     R scores score(q[k, j], K[k, i]), one position j per cycle    MB     800 (as H2)
+//   M2-M4  softmax over the MB keys of each block -> R                   3      -
+//   M5     al = R K >> 12, y = R V >> 12, cl = sum p ln p, one j/cycle   MB     800 + 800
+//   M6     L scores score(q[l, j], al[k, j]) - cl[k, j], one block l/cyc MM     800 (as H2)
+//   M7-M9  softmax over the MM blocks -> L                               3      -
+//   M10    context = L y >> 12, one block l of queries per cycle         MM     800 (as H6)
+//
+// All these multiplications run on two shared 800-lane arrays (see "MonarchAttention units"):
+// array A with 64-bit operands replaces the H2 unit, array B with 16-bit operands the H6 unit,
+// so the attention engine keeps exactly the multipliers of the original design. The softmax steps work
+// on 250 (R) and 500 (L) values instead of 2500, and the p ln p lookup (xlogx_lut.vh) needs
+// 50 table reads per cycle. Per kept head: 2 x (MB + MM) + 6 cycles, 36 for MB = 5,
+// instead of 103.
 module transformer_block_head_serial (
     input  logic clk,
     input  logic rst,
@@ -111,11 +132,23 @@ module transformer_block_head_serial (
     `include "fixed_math.vh"
     `include "exp_lut.vh"
 
-    typedef enum logic [3:0] {
+    typedef enum logic [4:0] {
         S_IDLE, S_LN1,
         S_H1_QKV, S_H2_SCORE, S_H3_CENTER, S_H4_EXP, S_H5_PROB, S_H6_PV,
+        S_M1_RSCORE, S_M2_RCENTER, S_M3_REXP, S_M4_RPROB, S_M5_ALY,
+        S_M6_LSCORE, S_M7_LCENTER, S_M8_LEXP, S_M9_LPROB, S_M10_CTX,
         S_RES1, S_LN2, S_FC1, S_GELU, S_FC2, S_RES2, S_DONE
     } state_t;
+
+`ifdef MONARCH_ATTN
+    `include "xlogx_lut.vh"
+    localparam int MB = `MON_B;          // tokens per block
+    localparam int MM = `T / `MON_B;     // blocks
+    // First attention state after H1.
+    localparam state_t S_ATT_FIRST = S_M1_RSCORE;
+`else
+    localparam state_t S_ATT_FIRST = S_H2_SCORE;
+`endif
 
     // Lowest kept head with index >= first, or HEADS when there is none.
     function automatic logic [HIDX_W-1:0] next_kept_head(input logic [`HEADS-1:0] mask,
@@ -162,6 +195,34 @@ module transformer_block_head_serial (
     logic signed [`MAT_T_D_W-1:0] norm2_comb;
     logic signed [`MAT_T_DFF_W-1:0] gelu_comb;
     logic signed [`MAT_T_D_W-1:0] y_comb;
+
+`ifdef MONARCH_ATTN
+    // MonarchAttention registers of the current head. Rows are tokens t = k * MB + j.
+    //   R side: one row of MB values (keys i of block k) per token (k, j).
+    //   L side: one row of MM values (blocks k) per query token (l, j).
+    logic signed [`T*MB*32-1:0]           rs_r;          // R scores, 32 bit
+    logic signed [`T*MB*`WIDTH-1:0]       rc_r, re_r;    // centered, exp
+    logic [`T*32-1:0]                     rsum_r;        // row sums of re_r
+    logic signed [`T*MB*`WIDTH-1:0]       rp_r;          // R, Q0.12
+    logic signed [`T*`HEAD_DIM*64-1:0]    al_r;          // mean keys, Q8.24
+    logic signed [`T*32-1:0]              cl_r;          // sum p ln p, Q4.12
+    logic signed [`T*`HEAD_DIM*`WIDTH-1:0] my_r;         // y = R V, Q4.12
+    logic signed [`T*MM*64-1:0]           ls_r;          // L scores minus cl
+    logic signed [`T*MM*`WIDTH-1:0]       lc_r, le_r;    // centered, exp
+    logic [`T*32-1:0]                     lsum_r;        // row sums of le_r
+    logic signed [`T*MM*`WIDTH-1:0]       lp_r;          // L, Q0.12
+
+    logic signed [MM*MB*32-1:0]           rs_rows_comb;  // M1: rows (k, tok) of every block k
+    logic signed [`T*MB*`WIDTH-1:0]       rc_comb, re_comb, rp_comb;
+    logic [`T*32-1:0]                     rsum_comb;
+    logic signed [MM*`HEAD_DIM*64-1:0]    al_rows_comb;  // M5: rows (k, tok)
+    logic signed [MM*`HEAD_DIM*`WIDTH-1:0] my_rows_comb;
+    logic signed [MM*32-1:0]              cl_rows_comb;
+    logic signed [MB*MM*64-1:0]           ls_rows_comb;  // M6: rows (tok, j) of query block tok
+    logic signed [`T*MM*`WIDTH-1:0]       lc_comb, le_comb, lp_comb;
+    logic [`T*32-1:0]                     lsum_comb;
+    logic signed [MB*`HEAD_DIM*`WIDTH-1:0] mctx_rows_comb; // M10: rows (tok, j)
+`endif
 
     // First of the 64 projection / context channels that belong to head h_cur.
     int base_d;
@@ -217,6 +278,7 @@ module transformer_block_head_serial (
     endgenerate
 
     // ------------------------------------------------------------------ attention units
+`ifndef MONARCH_ATTN
     // H2: query row tok of S_h: S_h[tok][j] = sum of Q_h[tok][c] * K_h[j][c] over the 16
     //   channels c. Q8.24 * Q8.24 is Q16.48: >>> 36 gives Q4.12, >>> 2 divides by
     //   sqrt(HEAD_DIM) = 4. The result is saturated to 32 bit.
@@ -306,6 +368,240 @@ module transformer_block_head_serial (
             `ELEM(ctx_row_comb, c) = sat16(acc >>> `FRAC);
         end
     end
+`else
+    // ---------------------------------------------------------- MonarchAttention units
+    // Two shared multiplier arrays, the same size as the H2 and H6 units they replace. Every
+    // multiplication of M1 .. M10 goes through them; a state selects the operands of all 800
+    // lanes, and each step only adds up the products it needs (adders, no multipliers).
+    //   array A: 800 lanes, 64-bit operands (like H2)   M1 R scores, M5 mean keys, M6 L scores
+    //   array B: 800 lanes, 16-bit operands (like H6)   M5 y = R V, M10 context
+    // Lane layout (p = lane index), with tok = j in M1/M5 and tok = l in M6/M10:
+    //   M1  A  p = (k*MB + i)*16 + c    Q[k*MB+tok][c]  x K[k*MB+i][c]
+    //   M5  A  p = (k*16 + d)*MB + i    R[k*MB+tok][i]  x K[k*MB+i][d]
+    //   M5  B  p = (k*16 + d)*MB + i    R[k*MB+tok][i]  x V[k*MB+i][d]
+    //   M6  A  p = (j*MM + k)*16 + c    Q[tok*MB+j][c]  x al[k*MB+j][c]
+    //   M10 B  p = (j*16 + d)*MM + k    L[tok*MB+j][k]  x y[k*MB+j][d]
+    // Products keep the low 64 bits, exactly as the 64-bit accumulators of H2 and H6 do.
+    localparam int NLANES = `T * `HEAD_DIM;   // 800 = MM*MB*16 for every block size
+    logic signed [63:0]       arr_a_x [NLANES], arr_a_y [NLANES], arr_a_p [NLANES];
+    logic signed [`WIDTH-1:0] arr_b_x [NLANES], arr_b_y [NLANES];
+    logic signed [31:0]       arr_b_p [NLANES];
+
+    // Operand selection.
+    always_comb begin
+        for (int p = 0; p < NLANES; p = p + 1) begin
+            arr_a_x[p] = 64'sd0; arr_a_y[p] = 64'sd0;
+            arr_b_x[p] = '0;     arr_b_y[p] = '0;
+        end
+        case (state)
+            S_M1_RSCORE:
+                for (int k = 0; k < MM; k = k + 1)
+                    for (int i = 0; i < MB; i = i + 1)
+                        for (int c = 0; c < `HEAD_DIM; c = c + 1) begin
+                            arr_a_x[(k*MB + i)*`HEAD_DIM + c] = `ELEM_W(q_h_r, (k*MB + int'(tok))*`HEAD_DIM + c, 64);
+                            arr_a_y[(k*MB + i)*`HEAD_DIM + c] = `ELEM_W(k_h_r, (k*MB + i)*`HEAD_DIM + c, 64);
+                        end
+            S_M5_ALY:
+                for (int k = 0; k < MM; k = k + 1)
+                    for (int d = 0; d < `HEAD_DIM; d = d + 1)
+                        for (int i = 0; i < MB; i = i + 1) begin
+                            arr_a_x[(k*`HEAD_DIM + d)*MB + i] = 64'($signed(`ELEM(rp_r, (k*MB + int'(tok))*MB + i)));
+                            arr_a_y[(k*`HEAD_DIM + d)*MB + i] = `ELEM_W(k_h_r, (k*MB + i)*`HEAD_DIM + d, 64);
+                            arr_b_x[(k*`HEAD_DIM + d)*MB + i] = `ELEM(rp_r, (k*MB + int'(tok))*MB + i);
+                            arr_b_y[(k*`HEAD_DIM + d)*MB + i] = `ELEM(v_h_r, (k*MB + i)*`HEAD_DIM + d);
+                        end
+            S_M6_LSCORE:
+                for (int j = 0; j < MB; j = j + 1)
+                    for (int k = 0; k < MM; k = k + 1)
+                        for (int c = 0; c < `HEAD_DIM; c = c + 1) begin
+                            arr_a_x[(j*MM + k)*`HEAD_DIM + c] = `ELEM_W(q_h_r, (int'(tok)*MB + j)*`HEAD_DIM + c, 64);
+                            arr_a_y[(j*MM + k)*`HEAD_DIM + c] = `ELEM_W(al_r, (k*MB + j)*`HEAD_DIM + c, 64);
+                        end
+            S_M10_CTX:
+                for (int j = 0; j < MB; j = j + 1)
+                    for (int d = 0; d < `HEAD_DIM; d = d + 1)
+                        for (int k = 0; k < MM; k = k + 1) begin
+                            arr_b_x[(j*`HEAD_DIM + d)*MM + k] = `ELEM(lp_r, (int'(tok)*MB + j)*MM + k);
+                            arr_b_y[(j*`HEAD_DIM + d)*MM + k] = `ELEM(my_r, (k*MB + j)*`HEAD_DIM + d);
+                        end
+            default: ;
+        endcase
+    end
+
+    // The only multipliers of the MonarchAttention engine: 800 + 800 lanes.
+    always_comb
+        for (int p = 0; p < NLANES; p = p + 1) begin
+            arr_a_p[p] = arr_a_x[p] * arr_a_y[p];
+            arr_b_p[p] = arr_b_x[p] * arr_b_y[p];
+        end
+
+    // M1: rs[(k, tok)][i] = sat32((sum_c of lanes (k*MB+i)*16 + c >>> 36) >>> 2)
+    always_comb begin
+        logic signed [63:0] acc;
+        rs_rows_comb = '0;
+        for (int o = 0; o < MM*MB; o = o + 1) begin
+            acc = 64'sd0;
+            for (int c = 0; c < `HEAD_DIM; c = c + 1)
+                acc = acc + arr_a_p[o*`HEAD_DIM + c];
+            `ELEM_W(rs_rows_comb, o, 32) = sat32((acc >>> 36) >>> 2);
+        end
+    end
+
+    // M2: subtract the row maximum (clamped at -8.0), as H3, over the MB keys of each row.
+    always_comb begin
+        logic signed [63:0] maxv, sv, diff;
+        rc_comb = '0;
+        for (int t = 0; t < `T; t = t + 1) begin
+            maxv = $signed(`ELEM_W(rs_r, t*MB, 32));
+            for (int i = 1; i < MB; i = i + 1) begin
+                sv = $signed(`ELEM_W(rs_r, t*MB + i, 32));
+                if (sv > maxv) maxv = sv;
+            end
+            for (int i = 0; i < MB; i = i + 1) begin
+                diff = $signed(`ELEM_W(rs_r, t*MB + i, 32)) - maxv;
+                if (diff < -64'sd32768) diff = -64'sd32768;
+                `ELEM(rc_comb, t*MB + i) = diff[`WIDTH-1:0];
+            end
+        end
+    end
+
+    // M3: exp lookup and row sums, as H4.
+    always_comb begin
+        logic signed [`WIDTH-1:0] e;
+        logic [31:0] s;
+        re_comb = '0;
+        rsum_comb = '0;
+        for (int t = 0; t < `T; t = t + 1) begin
+            s = 32'd0;
+            for (int i = 0; i < MB; i = i + 1) begin
+                e = exp_lut_lookup($signed(`ELEM(rc_r, t*MB + i)));
+                `ELEM(re_comb, t*MB + i) = e;
+                s = s + {16'd0, e};
+            end
+            `ELEM_W(rsum_comb, t, 32) = s;
+        end
+    end
+
+    // M4: R = (exp << 12) / row sum, truncating, as H5.
+    always_comb begin
+        logic [31:0] num, den;
+        rp_comb = '0;
+        for (int t = 0; t < `T; t = t + 1) begin
+            den = `ELEM_W(rsum_r, t, 32);
+            for (int i = 0; i < MB; i = i + 1) begin
+                num = {16'd0, `ELEM(re_r, t*MB + i)} << `FRAC;
+                `ELEM(rp_comb, t*MB + i) = (den == 32'd0) ? {`WIDTH{1'b0}} : `WIDTH'(num / den);
+            end
+        end
+    end
+
+    // M5: for position j = tok of every block k (row t = k*MB + j):
+    //   al[t][d] = (sum_i of array A lanes (k*16+d)*MB + i) >>> 12         Q8.24
+    //   y[t][d]  = sat16((sum_i of array B lanes (k*16+d)*MB + i) >>> 12)  Q4.12
+    //   cl[t]    = sum_i xlogx(R[t][i])                         Q4.12  (50 table reads)
+    always_comb begin
+        logic signed [63:0] acc_k, acc_v;
+        logic signed [31:0] csum;
+        int t;
+        al_rows_comb = '0;
+        my_rows_comb = '0;
+        cl_rows_comb = '0;
+        for (int k = 0; k < MM; k = k + 1) begin
+            t = k*MB + int'(tok);
+            for (int d = 0; d < `HEAD_DIM; d = d + 1) begin
+                acc_k = 64'sd0;
+                acc_v = 64'sd0;
+                for (int i = 0; i < MB; i = i + 1) begin
+                    acc_k = acc_k + arr_a_p[(k*`HEAD_DIM + d)*MB + i];
+                    acc_v = acc_v + 64'(arr_b_p[(k*`HEAD_DIM + d)*MB + i]);
+                end
+                `ELEM_W(al_rows_comb, k*`HEAD_DIM + d, 64) = acc_k >>> `FRAC;
+                `ELEM(my_rows_comb, k*`HEAD_DIM + d) = sat16(acc_v >>> `FRAC);
+            end
+            csum = 32'sd0;
+            for (int i = 0; i < MB; i = i + 1)
+                csum = csum + 32'(xlogx_lut_lookup($signed(`ELEM(rp_r, t*MB + i))));
+            `ELEM_W(cl_rows_comb, k, 32) = csum;
+        end
+    end
+
+    // M6: L scores of the MB queries of block l = tok against every block k:
+    //   ls[(l, j)][k] = sat32((sum_c of array A lanes (j*MM+k)*16 + c >>> 36) >>> 2) - cl[k*MB+j]
+    always_comb begin
+        logic signed [63:0] acc;
+        ls_rows_comb = '0;
+        for (int j = 0; j < MB; j = j + 1)
+            for (int k = 0; k < MM; k = k + 1) begin
+                acc = 64'sd0;
+                for (int c = 0; c < `HEAD_DIM; c = c + 1)
+                    acc = acc + arr_a_p[(j*MM + k)*`HEAD_DIM + c];
+                `ELEM_W(ls_rows_comb, j*MM + k, 64) = 64'(sat32((acc >>> 36) >>> 2))
+                                                      - 64'($signed(`ELEM_W(cl_r, k*MB + j, 32)));
+            end
+    end
+
+    // M7: subtract the row maximum over the MM blocks (clamped at -8.0).
+    always_comb begin
+        logic signed [63:0] maxv, sv, diff;
+        lc_comb = '0;
+        for (int t = 0; t < `T; t = t + 1) begin
+            maxv = $signed(`ELEM_W(ls_r, t*MM, 64));
+            for (int k = 1; k < MM; k = k + 1) begin
+                sv = $signed(`ELEM_W(ls_r, t*MM + k, 64));
+                if (sv > maxv) maxv = sv;
+            end
+            for (int k = 0; k < MM; k = k + 1) begin
+                diff = $signed(`ELEM_W(ls_r, t*MM + k, 64)) - maxv;
+                if (diff < -64'sd32768) diff = -64'sd32768;
+                `ELEM(lc_comb, t*MM + k) = diff[`WIDTH-1:0];
+            end
+        end
+    end
+
+    // M8: exp lookup and row sums.
+    always_comb begin
+        logic signed [`WIDTH-1:0] e;
+        logic [31:0] s;
+        le_comb = '0;
+        lsum_comb = '0;
+        for (int t = 0; t < `T; t = t + 1) begin
+            s = 32'd0;
+            for (int k = 0; k < MM; k = k + 1) begin
+                e = exp_lut_lookup($signed(`ELEM(lc_r, t*MM + k)));
+                `ELEM(le_comb, t*MM + k) = e;
+                s = s + {16'd0, e};
+            end
+            `ELEM_W(lsum_comb, t, 32) = s;
+        end
+    end
+
+    // M9: L = (exp << 12) / row sum, truncating.
+    always_comb begin
+        logic [31:0] num, den;
+        lp_comb = '0;
+        for (int t = 0; t < `T; t = t + 1) begin
+            den = `ELEM_W(lsum_r, t, 32);
+            for (int k = 0; k < MM; k = k + 1) begin
+                num = {16'd0, `ELEM(le_r, t*MM + k)} << `FRAC;
+                `ELEM(lp_comb, t*MM + k) = (den == 32'd0) ? {`WIDTH{1'b0}} : `WIDTH'(num / den);
+            end
+        end
+    end
+
+    // M10: context of the MB queries of block l = tok:
+    //   ctx[(l, j)][d] = sat16((sum_k of array B lanes (j*16+d)*MM + k) >>> 12)
+    always_comb begin
+        logic signed [63:0] acc;
+        mctx_rows_comb = '0;
+        for (int j = 0; j < MB; j = j + 1)
+            for (int d = 0; d < `HEAD_DIM; d = d + 1) begin
+                acc = 64'sd0;
+                for (int k = 0; k < MM; k = k + 1)
+                    acc = acc + 64'(arr_b_p[(j*`HEAD_DIM + d)*MM + k]);
+                `ELEM(mctx_rows_comb, j*`HEAD_DIM + d) = sat16(acc >>> `FRAC);
+            end
+    end
+`endif
 
     // ------------------------------------------------------------------ element-wise steps
     norm_stage_50x64 u_norm1 (.x_flat(x_r), .w_flat(n1w_flat), .b_flat(n1b_flat), .y_flat(norm1_comb));
@@ -329,6 +625,11 @@ module transformer_block_head_serial (
             q_h_r <= '0; k_h_r <= '0; v_h_r <= '0;
             score_h_r <= '0; centered_h_r <= '0;
             exp_h_r <= '0; sum_exp_h_r <= '0; prob_h_r <= '0;
+`ifdef MONARCH_ATTN
+            rs_r <= '0; rc_r <= '0; re_r <= '0; rsum_r <= '0; rp_r <= '0;
+            al_r <= '0; cl_r <= '0; my_r <= '0;
+            ls_r <= '0; lc_r <= '0; le_r <= '0; lsum_r <= '0; lp_r <= '0;
+`endif
             ctx_r <= '0;
             att_out_r <= '0;
             norm2_r <= '0;
@@ -364,11 +665,12 @@ module transformer_block_head_serial (
                         end
                     if (int'(tok) + U >= `T) begin
                         tok <= '0;
-                        state <= S_H2_SCORE;
+                        state <= S_ATT_FIRST;
                     end else begin
                         tok <= tok + 7'(U);
                     end
                 end
+`ifndef MONARCH_ATTN
                 S_H2_SCORE: begin
                     score_h_r[int'(tok)*`T*`SCORE_WIDTH +: `T*`SCORE_WIDTH] <= score_row_comb;
                     if (int'(tok) == `T - 1) begin
@@ -402,6 +704,82 @@ module transformer_block_head_serial (
                         tok <= tok + 7'd1;
                     end
                 end
+`else
+                // tok = position j inside every block.
+                S_M1_RSCORE: begin
+                    for (int k = 0; k < MM; k = k + 1)
+                        rs_r[(k*MB + int'(tok))*MB*32 +: MB*32] <= rs_rows_comb[k*MB*32 +: MB*32];
+                    if (int'(tok) == MB - 1) begin
+                        tok <= '0;
+                        state <= S_M2_RCENTER;
+                    end else begin
+                        tok <= tok + 7'd1;
+                    end
+                end
+                S_M2_RCENTER: begin
+                    rc_r <= rc_comb;
+                    state <= S_M3_REXP;
+                end
+                S_M3_REXP: begin
+                    re_r <= re_comb;
+                    rsum_r <= rsum_comb;
+                    state <= S_M4_RPROB;
+                end
+                S_M4_RPROB: begin
+                    rp_r <= rp_comb;
+                    state <= S_M5_ALY;
+                end
+                // tok = position j inside every block.
+                S_M5_ALY: begin
+                    for (int k = 0; k < MM; k = k + 1) begin
+                        al_r[(k*MB + int'(tok))*`HEAD_DIM*64 +: `HEAD_DIM*64] <= al_rows_comb[k*`HEAD_DIM*64 +: `HEAD_DIM*64];
+                        my_r[(k*MB + int'(tok))*`HEAD_DIM*`WIDTH +: `HEAD_DIM*`WIDTH] <= my_rows_comb[k*`HEAD_DIM*`WIDTH +: `HEAD_DIM*`WIDTH];
+                        cl_r[(k*MB + int'(tok))*32 +: 32] <= cl_rows_comb[k*32 +: 32];
+                    end
+                    if (int'(tok) == MB - 1) begin
+                        tok <= '0;
+                        state <= S_M6_LSCORE;
+                    end else begin
+                        tok <= tok + 7'd1;
+                    end
+                end
+                // tok = query block l; its MB rows are contiguous.
+                S_M6_LSCORE: begin
+                    ls_r[int'(tok)*MB*MM*64 +: MB*MM*64] <= ls_rows_comb;
+                    if (int'(tok) == MM - 1) begin
+                        tok <= '0;
+                        state <= S_M7_LCENTER;
+                    end else begin
+                        tok <= tok + 7'd1;
+                    end
+                end
+                S_M7_LCENTER: begin
+                    lc_r <= lc_comb;
+                    state <= S_M8_LEXP;
+                end
+                S_M8_LEXP: begin
+                    le_r <= le_comb;
+                    lsum_r <= lsum_comb;
+                    state <= S_M9_LPROB;
+                end
+                S_M9_LPROB: begin
+                    lp_r <= lp_comb;
+                    state <= S_M10_CTX;
+                end
+                // tok = query block l: context rows l*MB .. l*MB + MB - 1 of head h_cur.
+                S_M10_CTX: begin
+                    for (int j = 0; j < MB; j = j + 1)
+                        ctx_r[((int'(tok)*MB + j)*`D + base_d)*`WIDTH +: `HEAD_DIM*`WIDTH]
+                            <= mctx_rows_comb[j*`HEAD_DIM*`WIDTH +: `HEAD_DIM*`WIDTH];
+                    if (int'(tok) == MM - 1) begin
+                        tok <= '0;
+                        h_cur <= next_head;
+                        state <= (next_head < `HEADS) ? S_H1_QKV : S_RES1;
+                    end else begin
+                        tok <= tok + 7'd1;
+                    end
+                end
+`endif
                 S_RES1: begin
                     att_out_r <= att_out_comb;
                     state <= S_LN2;

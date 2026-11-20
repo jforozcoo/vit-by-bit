@@ -52,6 +52,15 @@
 `define LIN_UNITS 1
 `endif
 
+// MonarchAttention (Part 4): compile with +define+MONARCH_ATTN to replace the softmax
+// attention steps H2 .. H6 by one-step MonarchAttention over blocks of MON_B consecutive
+// tokens (MON_B must divide T). See transformer_block_head_serial.sv.
+`ifdef MONARCH_ATTN
+`ifndef MON_B
+`define MON_B 5
+`endif
+`endif
+
 // LayerNorm epsilon in LSB (1 = 2^-12).
 `define EPS 1
 
