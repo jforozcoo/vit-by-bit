@@ -1,0 +1,2 @@
+float test accuracy of checkpoint/ViT_model_ft_prune4.pt (every head kept): 99.31%
+scales of 30 layers written to /home/desarrollo/vit-by-bit/quant/scales_ft_prune4.npz

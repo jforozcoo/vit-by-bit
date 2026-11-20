@@ -1,0 +1,14 @@
+[balanced12] samples=20 fixed_acc=0.8000 float_acc=0.8000 fixed_vs_float_agree=1.0000
+[balanced6] samples=20 fixed_acc=0.9000 float_acc=0.9000 fixed_vs_float_agree=1.0000
+[keep_all] samples=20 fixed_acc=1.0000 float_acc=1.0000 fixed_vs_float_agree=1.0000
+[prune4] samples=20 fixed_acc=1.0000 float_acc=1.0000 fixed_vs_float_agree=1.0000
+[prune6] samples=20 fixed_acc=0.9500 float_acc=0.9500 fixed_vs_float_agree=1.0000
+Weights written to /home/desarrollo/vit-by-bit/weights
+Test data written to /home/desarrollo/vit-by-bit/data
+[int8 balanced12] samples=20 fixed_acc=0.8000 float_acc=0.8000 fixed_vs_float_agree=1.0000
+[int8 balanced6] samples=20 fixed_acc=0.9000 float_acc=0.9000 fixed_vs_float_agree=1.0000
+[int8 keep_all] samples=20 fixed_acc=1.0000 float_acc=1.0000 fixed_vs_float_agree=1.0000
+[int8 prune4] samples=20 fixed_acc=1.0000 float_acc=1.0000 fixed_vs_float_agree=1.0000
+[int8 prune6] samples=20 fixed_acc=0.9500 float_acc=0.9500 fixed_vs_float_agree=1.0000
+INT8 parameters written to /home/desarrollo/vit-by-bit/quant
+INT8 test data written to /home/desarrollo/vit-by-bit/data/int8

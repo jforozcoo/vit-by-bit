@@ -1,0 +1,2 @@
+float test accuracy of checkpoint/ViT_model.pt (every head kept): 99.46%
+scales of 30 layers written to /home/desarrollo/vit-by-bit/quant/scales_ptq_per_tensor.npz

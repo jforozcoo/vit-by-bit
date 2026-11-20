@@ -1,0 +1,5 @@
+case=keep_all samples=10000
+weights of checkpoint/ViT_model.pt (sha256 88ed33458b36), INT8 scales quant/scales_ptq_per_tensor.npz
+float accuracy : 99.4600%
+Q4.12 accuracy : 99.4600%   (agrees with float on 100.0000%)
+INT8  accuracy : 99.4800%   (agrees with float on 99.9500%)

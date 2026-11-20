@@ -1,0 +1,2 @@
+float test accuracy of checkpoint/ViT_model_ft_balanced6.pt (every head kept): 99.03%
+scales of 30 layers written to /home/desarrollo/vit-by-bit/quant/scales_ft_balanced6.npz

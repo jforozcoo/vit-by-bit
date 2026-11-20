@@ -1,0 +1,5 @@
+case=balanced12 samples=10000
+weights of checkpoint/ViT_model_ft_balanced12.pt (sha256 124fef851b8d), INT8 scales quant/scales_ft_balanced12.npz
+float accuracy : 98.8400%
+Q4.12 accuracy : 98.8600%   (agrees with float on 99.9600%)
+INT8  accuracy : 98.8400%   (agrees with float on 99.8800%)
