@@ -113,6 +113,11 @@ if [ -n "$MONARCH" ]; then
     fi
     BUILD="${BUILD}_monarch$MON_B"
     DEFINES="$DEFINES +define+MONARCH_ATTN +define+MON_B=$MON_B"
+    # INT8 attention products: chosen by the export (export_rtl_data.py --att8 notes it).
+    if grep -q "INT8 attention" "$GOLDEN/source.txt"; then
+        BUILD="${BUILD}_att8"
+        DEFINES="$DEFINES +define+ATT_INT8"
+    fi
 elif [ -n "$MON_B" ]; then
     echo "The last export holds MonarchAttention golden outputs (block $MON_B): add --monarch,"
     echo "or export again without --monarch."

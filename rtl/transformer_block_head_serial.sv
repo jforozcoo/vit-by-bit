@@ -72,6 +72,12 @@
 // on 250 (R) and 500 (L) values instead of 2500, and the p ln p lookup (xlogx_lut.vh) needs
 // 50 table reads per cycle. Per kept head: 2 x (MB + MM) + 6 cycles, 36 for MB = 5,
 // instead of 103.
+//
+// ATT_INT8 build (with MONARCH_ATTN and LINEAR_INT8): every attention product has 8-bit
+// operands (vit_fixed.FixedPointViT.monarch_attention_int8). Counting an 8-bit multiplier as
+// a quarter of a 16-bit one, the two arrays become 3200 int8 lanes each, and M1, M5, M6, M10
+// handle 4 positions or blocks per cycle: 2 x (ceil(MB/4) + ceil(MM/4)) + 6 cycles per head,
+// 16 for MB = 5. Q, K, V are converted to int8 in H1 with per-head multipliers (att8_flat).
 module transformer_block_head_serial (
     input  logic clk,
     input  logic rst,
@@ -106,6 +112,8 @@ module transformer_block_head_serial (
     input  logic [31:0]             xm_q, xm_k, xm_v, xm_fc1, xm_fc2,
     input  logic [`MULT_D_W-1:0]    ym_q_flat, ym_k_flat, ym_v_flat, ym_fc2_flat,
     input  logic [`MULT_DFF_W-1:0]  ym_fc1_flat,
+    // INT8 attention multipliers (used only in the ATT_INT8 build).
+    input  logic [`ATT8_W-1:0]      att8_flat,
 
     input  logic [`HEADS-1:0]      head_mask,
 
@@ -222,6 +230,22 @@ module transformer_block_head_serial (
     logic signed [`T*MM*`WIDTH-1:0]       lc_comb, le_comb, lp_comb;
     logic [`T*32-1:0]                     lsum_comb;
     logic signed [MB*`HEAD_DIM*`WIDTH-1:0] mctx_rows_comb; // M10: rows (tok, j)
+
+`ifdef ATT_INT8
+    // INT8 attention: 8-bit operands of the current head, and four groups (positions j or
+    // query blocks l) per cycle in M1, M5, M6, M10.
+    localparam int NG = 4;
+    logic signed [`T*`HEAD_DIM*8-1:0]     q8_r, k8_r, v8_r;  // int8 Q, K, V
+    logic signed [`T*`HEAD_DIM*8-1:0]     al8_r, y8_r;       // int8 mean keys, y
+    logic signed [`HEAD_DIM*8-1:0]        q8_row [U], k8_row [U], v8_row [U];
+    logic signed [NG*MM*MB*32-1:0]        rs8_rows_comb;     // M1, group g: rows (k, tok+g)
+    logic signed [NG*MM*`HEAD_DIM*8-1:0]  al8_rows_comb, y8_rows_comb;   // M5
+    logic signed [NG*MM*32-1:0]           cl8_rows_comb;
+    logic signed [NG*MB*MM*64-1:0]        ls8_rows_comb;     // M6, group g: query block tok+g
+    logic signed [NG*MB*`HEAD_DIM*`WIDTH-1:0] ctx8_rows_comb; // M10
+    // Multipliers of the current head.
+    logic [31:0] am_q, am_k, am_v, am_sqk, am_sv;
+`endif
 `endif
 
     // First of the 64 projection / context channels that belong to head h_cur.
@@ -370,6 +394,7 @@ module transformer_block_head_serial (
     end
 `else
     // ---------------------------------------------------------- MonarchAttention units
+`ifndef ATT_INT8
     // Two shared multiplier arrays, the same size as the H2 and H6 units they replace. Every
     // multiplication of M1 .. M10 goes through them; a state selects the operands of all 800
     // lanes, and each step only adds up the products it needs (adders, no multipliers).
@@ -446,6 +471,7 @@ module transformer_block_head_serial (
             `ELEM_W(rs_rows_comb, o, 32) = sat32((acc >>> 36) >>> 2);
         end
     end
+`endif
 
     // M2: subtract the row maximum (clamped at -8.0), as H3, over the MB keys of each row.
     always_comb begin
@@ -495,6 +521,7 @@ module transformer_block_head_serial (
         end
     end
 
+`ifndef ATT_INT8
     // M5: for position j = tok of every block k (row t = k*MB + j):
     //   al[t][d] = (sum_i of array A lanes (k*16+d)*MB + i) >>> 12         Q8.24
     //   y[t][d]  = sat16((sum_i of array B lanes (k*16+d)*MB + i) >>> 12)  Q4.12
@@ -539,6 +566,7 @@ module transformer_block_head_serial (
                                                       - 64'($signed(`ELEM_W(cl_r, k*MB + j, 32)));
             end
     end
+`endif
 
     // M7: subtract the row maximum over the MM blocks (clamped at -8.0).
     always_comb begin
@@ -588,6 +616,7 @@ module transformer_block_head_serial (
         end
     end
 
+`ifndef ATT_INT8
     // M10: context of the MB queries of block l = tok:
     //   ctx[(l, j)][d] = sat16((sum_k of array B lanes (j*16+d)*MM + k) >>> 12)
     always_comb begin
@@ -601,6 +630,189 @@ module transformer_block_head_serial (
                 `ELEM(mctx_rows_comb, j*`HEAD_DIM + d) = sat16(acc >>> `FRAC);
             end
     end
+`else
+    // ------------------------------------------------- INT8 attention products (ATT_INT8)
+    // Same steps, with 8-bit operands (vit_fixed.FixedPointViT.monarch_attention_int8). Under
+    // the course rule an 8-bit multiplier is a quarter of a 16-bit one, so each 800-lane
+    // 16-bit array becomes 4 x 800 = 3200 int8 lanes, and M1, M5, M6, M10 handle NG = 4
+    // groups per cycle (positions j = tok + g in M1/M5, query blocks l = tok + g in M6/M10).
+    //   array A: 3200 lanes   M1 q8 x k8, M5 r8 x k8, M6 q8 x al8
+    //   array B: 3200 lanes   M5 r8 x v8, M10 l8 x y8
+    // Lane p = g * 800 + (the 16-bit Monarch layout above). Probabilities r8, l8 are 0 .. 255
+    // (unsigned 8 bit), the other operands int8 in [-127, 127].
+    localparam int NLANES = `T * `HEAD_DIM;      // 800 lanes per group
+    localparam int NL8 = NG * NLANES;            // 3200
+    logic signed [8:0]  arr8_a_x [NL8], arr8_b_x [NL8];   // int8, or 0 .. 255
+    logic signed [7:0]  arr8_a_y [NL8], arr8_b_y [NL8];   // int8
+    logic signed [31:0] arr8_a_p [NL8], arr8_b_p [NL8];
+
+    assign am_q   = (h_cur < `HEADS) ? att8_flat[(0*`HEADS + int'(h_cur))*32 +: 32] : 32'd0;
+    assign am_k   = (h_cur < `HEADS) ? att8_flat[(1*`HEADS + int'(h_cur))*32 +: 32] : 32'd0;
+    assign am_v   = (h_cur < `HEADS) ? att8_flat[(2*`HEADS + int'(h_cur))*32 +: 32] : 32'd0;
+    assign am_sqk = (h_cur < `HEADS) ? att8_flat[(3*`HEADS + int'(h_cur))*32 +: 32] : 32'd0;
+    assign am_sv  = (h_cur < `HEADS) ? att8_flat[(4*`HEADS + int'(h_cur))*32 +: 32] : 32'd0;
+
+    // (acc * m + 2^23) >>> 24: an integer sum times a 32-bit multiplier, rounded.
+    function automatic logic signed [63:0] rescale24(input logic signed [63:0] acc, input logic [31:0] m);
+        rescale24 = (acc * $signed({32'd0, m}) + 64'sd8388608) >>> 24;
+    endfunction
+    // rescale24 clipped to int8 [-127, 127].
+    function automatic logic signed [7:0] to_int8(input logic signed [63:0] acc, input logic [31:0] m);
+        logic signed [63:0] t;
+        t = rescale24(acc, m);
+        if (t > 64'sd127) t = 64'sd127;
+        if (t < -64'sd127) t = -64'sd127;
+        to_int8 = t[7:0];
+    endfunction
+    // Q0.12 probability (0 .. 4096) -> 0 .. 255: (p * 255 + 2048) >> 12.
+    function automatic logic signed [8:0] prob8(input logic signed [`WIDTH-1:0] p);
+        logic [31:0] t;
+        t = ({16'd0, p} * 32'd255 + 32'd2048) >> 12;
+        prob8 = t[8:0];
+    endfunction
+
+    // H1: Q, K, V of each linear unit's token row to int8 with the head's multipliers. In
+    // the INT8 build Q and K arrive as Q4.12 << 12, so >>> 12 gives the Q4.12 value back.
+    generate
+        for (genvar u = 0; u < U; u = u + 1) begin : g_to8
+            always_comb
+                for (int c = 0; c < `HEAD_DIM; c = c + 1) begin
+                    // $signed: a part-select is unsigned, and >>> must be arithmetic here.
+                    q8_row[u][c*8 +: 8] = to_int8($signed(`ELEM_W(q_row_full[u], c, 64)) >>> `FRAC, am_q);
+                    k8_row[u][c*8 +: 8] = to_int8($signed(`ELEM_W(k_row_full[u], c, 64)) >>> `FRAC, am_k);
+                    v8_row[u][c*8 +: 8] = to_int8(64'($signed(`ELEM(v_row[u], c))), am_v);
+                end
+        end
+    endgenerate
+
+    // Operand selection for the two int8 arrays; group g handles position / block tok + g
+    // (lanes of a group past the last position or block stay zero).
+    always_comb begin
+        int j, l;
+        for (int p = 0; p < NL8; p = p + 1) begin
+            arr8_a_x[p] = '0; arr8_a_y[p] = '0;
+            arr8_b_x[p] = '0; arr8_b_y[p] = '0;
+        end
+        for (int g = 0; g < NG; g = g + 1) begin
+            j = int'(tok) + g;     // M1, M5
+            l = int'(tok) + g;     // M6, M10
+            case (state)
+                S_M1_RSCORE: if (j < MB)
+                    for (int k = 0; k < MM; k = k + 1)
+                        for (int i = 0; i < MB; i = i + 1)
+                            for (int c = 0; c < `HEAD_DIM; c = c + 1) begin
+                                arr8_a_x[g*NLANES + (k*MB + i)*`HEAD_DIM + c] = 9'($signed(q8_r[((k*MB + j)*`HEAD_DIM + c)*8 +: 8]));
+                                arr8_a_y[g*NLANES + (k*MB + i)*`HEAD_DIM + c] = k8_r[((k*MB + i)*`HEAD_DIM + c)*8 +: 8];
+                            end
+                S_M5_ALY: if (j < MB)
+                    for (int k = 0; k < MM; k = k + 1)
+                        for (int d = 0; d < `HEAD_DIM; d = d + 1)
+                            for (int i = 0; i < MB; i = i + 1) begin
+                                arr8_a_x[g*NLANES + (k*`HEAD_DIM + d)*MB + i] = prob8(`ELEM(rp_r, (k*MB + j)*MB + i));
+                                arr8_a_y[g*NLANES + (k*`HEAD_DIM + d)*MB + i] = k8_r[((k*MB + i)*`HEAD_DIM + d)*8 +: 8];
+                                arr8_b_x[g*NLANES + (k*`HEAD_DIM + d)*MB + i] = prob8(`ELEM(rp_r, (k*MB + j)*MB + i));
+                                arr8_b_y[g*NLANES + (k*`HEAD_DIM + d)*MB + i] = v8_r[((k*MB + i)*`HEAD_DIM + d)*8 +: 8];
+                            end
+                S_M6_LSCORE: if (l < MM)
+                    for (int jj = 0; jj < MB; jj = jj + 1)
+                        for (int k = 0; k < MM; k = k + 1)
+                            for (int c = 0; c < `HEAD_DIM; c = c + 1) begin
+                                arr8_a_x[g*NLANES + (jj*MM + k)*`HEAD_DIM + c] = 9'($signed(q8_r[((l*MB + jj)*`HEAD_DIM + c)*8 +: 8]));
+                                arr8_a_y[g*NLANES + (jj*MM + k)*`HEAD_DIM + c] = al8_r[((k*MB + jj)*`HEAD_DIM + c)*8 +: 8];
+                            end
+                S_M10_CTX: if (l < MM)
+                    for (int jj = 0; jj < MB; jj = jj + 1)
+                        for (int d = 0; d < `HEAD_DIM; d = d + 1)
+                            for (int k = 0; k < MM; k = k + 1) begin
+                                arr8_b_x[g*NLANES + (jj*`HEAD_DIM + d)*MM + k] = prob8(`ELEM(lp_r, (l*MB + jj)*MM + k));
+                                arr8_b_y[g*NLANES + (jj*`HEAD_DIM + d)*MM + k] = y8_r[((k*MB + jj)*`HEAD_DIM + d)*8 +: 8];
+                            end
+                default: ;
+            endcase
+        end
+    end
+
+    // The only attention multipliers: 3200 + 3200 int8 lanes.
+    always_comb
+        for (int p = 0; p < NL8; p = p + 1) begin
+            arr8_a_p[p] = 32'(arr8_a_x[p]) * 32'(arr8_a_y[p]);
+            arr8_b_p[p] = 32'(arr8_b_x[p]) * 32'(arr8_b_y[p]);
+        end
+
+    // M1: rs[(k, tok+g)][i] = rescale24(sum_c of group g lanes (k*MB+i)*16 + c, sqk)
+    always_comb begin
+        logic signed [63:0] acc;
+        rs8_rows_comb = '0;
+        for (int g = 0; g < NG; g = g + 1)
+            for (int o = 0; o < MM*MB; o = o + 1) begin
+                acc = 64'sd0;
+                for (int c = 0; c < `HEAD_DIM; c = c + 1)
+                    acc = acc + 64'(arr8_a_p[g*NLANES + o*`HEAD_DIM + c]);
+                `ELEM_W(rs8_rows_comb, g*MM*MB + o, 32) = 32'(rescale24(acc, am_sqk));
+            end
+    end
+
+    // M5: rows t = k*MB + tok + g:
+    //   al8[t][d] = to_int8(sum_i r8 * k8, 65793),  y8[t][d] = to_int8(sum_i r8 * v8, 65793)
+    //   (65793 = 2^24 / 255 = 2^16 + 2^8 + 1, a sum of shifts)
+    //   cl[t] = sum_i xlogx(R[t][i]) from the 12-bit probabilities
+    always_comb begin
+        logic signed [63:0] acc_k, acc_v;
+        logic signed [31:0] csum;
+        int t;
+        al8_rows_comb = '0;
+        y8_rows_comb = '0;
+        cl8_rows_comb = '0;
+        for (int g = 0; g < NG; g = g + 1)
+            for (int k = 0; k < MM; k = k + 1) begin
+                t = k*MB + int'(tok) + g;
+                for (int d = 0; d < `HEAD_DIM; d = d + 1) begin
+                    acc_k = 64'sd0;
+                    acc_v = 64'sd0;
+                    for (int i = 0; i < MB; i = i + 1) begin
+                        acc_k = acc_k + 64'(arr8_a_p[g*NLANES + (k*`HEAD_DIM + d)*MB + i]);
+                        acc_v = acc_v + 64'(arr8_b_p[g*NLANES + (k*`HEAD_DIM + d)*MB + i]);
+                    end
+                    al8_rows_comb[((g*MM + k)*`HEAD_DIM + d)*8 +: 8] = to_int8(acc_k, 32'd65793);
+                    y8_rows_comb[((g*MM + k)*`HEAD_DIM + d)*8 +: 8] = to_int8(acc_v, 32'd65793);
+                end
+                csum = 32'sd0;
+                if (int'(tok) + g < MB)
+                    for (int i = 0; i < MB; i = i + 1)
+                        csum = csum + 32'(xlogx_lut_lookup($signed(`ELEM(rp_r, t*MB + i))));
+                `ELEM_W(cl8_rows_comb, g*MM + k, 32) = csum;
+            end
+    end
+
+    // M6: ls[(tok+g, j)][k] = rescale24(sum_c of group g lanes (j*MM+k)*16 + c, sqk) - cl[k*MB+j]
+    always_comb begin
+        logic signed [63:0] acc;
+        ls8_rows_comb = '0;
+        for (int g = 0; g < NG; g = g + 1)
+            for (int j = 0; j < MB; j = j + 1)
+                for (int k = 0; k < MM; k = k + 1) begin
+                    acc = 64'sd0;
+                    for (int c = 0; c < `HEAD_DIM; c = c + 1)
+                        acc = acc + 64'(arr8_a_p[g*NLANES + (j*MM + k)*`HEAD_DIM + c]);
+                    `ELEM_W(ls8_rows_comb, (g*MB + j)*MM + k, 64) = rescale24(acc, am_sqk)
+                                                                - 64'($signed(`ELEM_W(cl_r, k*MB + j, 32)));
+                end
+    end
+
+    // M10: ctx[(tok+g, j)][d] = sat16(rescale24(sum_k of group g lanes (j*16+d)*MM + k, sv))
+    always_comb begin
+        logic signed [63:0] acc;
+        ctx8_rows_comb = '0;
+        for (int g = 0; g < NG; g = g + 1)
+            for (int j = 0; j < MB; j = j + 1)
+                for (int d = 0; d < `HEAD_DIM; d = d + 1) begin
+                    acc = 64'sd0;
+                    for (int k = 0; k < MM; k = k + 1)
+                        acc = acc + 64'(arr8_b_p[g*NLANES + (j*`HEAD_DIM + d)*MM + k]);
+                    `ELEM(ctx8_rows_comb, (g*MB + j)*`HEAD_DIM + d) = sat16(rescale24(acc, am_sv));
+                end
+    end
+`endif
 `endif
 
     // ------------------------------------------------------------------ element-wise steps
@@ -629,6 +841,9 @@ module transformer_block_head_serial (
             rs_r <= '0; rc_r <= '0; re_r <= '0; rsum_r <= '0; rp_r <= '0;
             al_r <= '0; cl_r <= '0; my_r <= '0;
             ls_r <= '0; lc_r <= '0; le_r <= '0; lsum_r <= '0; lp_r <= '0;
+`ifdef ATT_INT8
+            q8_r <= '0; k8_r <= '0; v8_r <= '0; al8_r <= '0; y8_r <= '0;
+`endif
 `endif
             ctx_r <= '0;
             att_out_r <= '0;
@@ -662,6 +877,11 @@ module transformer_block_head_serial (
                             q_h_r[(int'(tok)+u)*`HEAD_DIM*64 +: `HEAD_DIM*64] <= q_row_full[u];
                             k_h_r[(int'(tok)+u)*`HEAD_DIM*64 +: `HEAD_DIM*64] <= k_row_full[u];
                             v_h_r[(int'(tok)+u)*`HEAD_DIM*`WIDTH +: `HEAD_DIM*`WIDTH] <= v_row[u];
+`ifdef ATT_INT8
+                            q8_r[(int'(tok)+u)*`HEAD_DIM*8 +: `HEAD_DIM*8] <= q8_row[u];
+                            k8_r[(int'(tok)+u)*`HEAD_DIM*8 +: `HEAD_DIM*8] <= k8_row[u];
+                            v8_r[(int'(tok)+u)*`HEAD_DIM*8 +: `HEAD_DIM*8] <= v8_row[u];
+`endif
                         end
                     if (int'(tok) + U >= `T) begin
                         tok <= '0;
@@ -705,6 +925,7 @@ module transformer_block_head_serial (
                     end
                 end
 `else
+`ifndef ATT_INT8
                 // tok = position j inside every block.
                 S_M1_RSCORE: begin
                     for (int k = 0; k < MM; k = k + 1)
@@ -716,6 +937,21 @@ module transformer_block_head_serial (
                         tok <= tok + 7'd1;
                     end
                 end
+`else
+                // tok = first of the NG positions j handled this cycle.
+                S_M1_RSCORE: begin
+                    for (int g = 0; g < NG; g = g + 1)
+                        if (int'(tok) + g < MB)
+                            for (int k = 0; k < MM; k = k + 1)
+                                rs_r[(k*MB + int'(tok) + g)*MB*32 +: MB*32] <= rs8_rows_comb[(g*MM + k)*MB*32 +: MB*32];
+                    if (int'(tok) + NG >= MB) begin
+                        tok <= '0;
+                        state <= S_M2_RCENTER;
+                    end else begin
+                        tok <= tok + 7'(NG);
+                    end
+                end
+`endif
                 S_M2_RCENTER: begin
                     rc_r <= rc_comb;
                     state <= S_M3_REXP;
@@ -729,6 +965,7 @@ module transformer_block_head_serial (
                     rp_r <= rp_comb;
                     state <= S_M5_ALY;
                 end
+`ifndef ATT_INT8
                 // tok = position j inside every block.
                 S_M5_ALY: begin
                     for (int k = 0; k < MM; k = k + 1) begin
@@ -753,6 +990,36 @@ module transformer_block_head_serial (
                         tok <= tok + 7'd1;
                     end
                 end
+`else
+                // tok = first of the NG positions j handled this cycle.
+                S_M5_ALY: begin
+                    for (int g = 0; g < NG; g = g + 1)
+                        if (int'(tok) + g < MB)
+                            for (int k = 0; k < MM; k = k + 1) begin
+                                al8_r[(k*MB + int'(tok) + g)*`HEAD_DIM*8 +: `HEAD_DIM*8] <= al8_rows_comb[(g*MM + k)*`HEAD_DIM*8 +: `HEAD_DIM*8];
+                                y8_r[(k*MB + int'(tok) + g)*`HEAD_DIM*8 +: `HEAD_DIM*8] <= y8_rows_comb[(g*MM + k)*`HEAD_DIM*8 +: `HEAD_DIM*8];
+                                cl_r[(k*MB + int'(tok) + g)*32 +: 32] <= cl8_rows_comb[(g*MM + k)*32 +: 32];
+                            end
+                    if (int'(tok) + NG >= MB) begin
+                        tok <= '0;
+                        state <= S_M6_LSCORE;
+                    end else begin
+                        tok <= tok + 7'(NG);
+                    end
+                end
+                // tok = first of the NG query blocks l handled this cycle.
+                S_M6_LSCORE: begin
+                    for (int g = 0; g < NG; g = g + 1)
+                        if (int'(tok) + g < MM)
+                            ls_r[(int'(tok) + g)*MB*MM*64 +: MB*MM*64] <= ls8_rows_comb[g*MB*MM*64 +: MB*MM*64];
+                    if (int'(tok) + NG >= MM) begin
+                        tok <= '0;
+                        state <= S_M7_LCENTER;
+                    end else begin
+                        tok <= tok + 7'(NG);
+                    end
+                end
+`endif
                 S_M7_LCENTER: begin
                     lc_r <= lc_comb;
                     state <= S_M8_LEXP;
@@ -766,6 +1033,7 @@ module transformer_block_head_serial (
                     lp_r <= lp_comb;
                     state <= S_M10_CTX;
                 end
+`ifndef ATT_INT8
                 // tok = query block l: context rows l*MB .. l*MB + MB - 1 of head h_cur.
                 S_M10_CTX: begin
                     for (int j = 0; j < MB; j = j + 1)
@@ -779,6 +1047,23 @@ module transformer_block_head_serial (
                         tok <= tok + 7'd1;
                     end
                 end
+`else
+                // tok = first of the NG query blocks l handled this cycle.
+                S_M10_CTX: begin
+                    for (int g = 0; g < NG; g = g + 1)
+                        if (int'(tok) + g < MM)
+                            for (int j = 0; j < MB; j = j + 1)
+                                ctx_r[(((int'(tok) + g)*MB + j)*`D + base_d)*`WIDTH +: `HEAD_DIM*`WIDTH]
+                                    <= ctx8_rows_comb[(g*MB + j)*`HEAD_DIM*`WIDTH +: `HEAD_DIM*`WIDTH];
+                    if (int'(tok) + NG >= MM) begin
+                        tok <= '0;
+                        h_cur <= next_head;
+                        state <= (next_head < `HEADS) ? S_H1_QKV : S_RES1;
+                    end else begin
+                        tok <= tok + 7'(NG);
+                    end
+                end
+`endif
 `endif
                 S_RES1: begin
                     att_out_r <= att_out_comb;

@@ -78,6 +78,7 @@ module vit_top #(
     logic [`MULT_D_W-1:0]          ym_q_flat [0:`BLOCKS-1], ym_k_flat [0:`BLOCKS-1], ym_v_flat [0:`BLOCKS-1];
     logic [`MULT_DFF_W-1:0]        ym_fc1_flat [0:`BLOCKS-1];
     logic [`MULT_D_W-1:0]          ym_fc2_flat [0:`BLOCKS-1];
+    logic [`ATT8_W-1:0]            att8_flat [0:`BLOCKS-1];   // Part 4, ATT_INT8 build
 
     logic signed [`VEC_D_W-1:0]   encoder_norm_w_flat;
     logic signed [`VEC_D_W-1:0]   encoder_norm_b_flat;
@@ -123,7 +124,8 @@ module vit_top #(
         .fc1_w8_flat(fc1_w8_flat), .fc2_w8_flat(fc2_w8_flat),
         .xm_q(xm_q), .xm_k(xm_k), .xm_v(xm_v), .xm_fc1(xm_fc1), .xm_fc2(xm_fc2),
         .ym_q_flat(ym_q_flat), .ym_k_flat(ym_k_flat), .ym_v_flat(ym_v_flat),
-        .ym_fc1_flat(ym_fc1_flat), .ym_fc2_flat(ym_fc2_flat)
+        .ym_fc1_flat(ym_fc1_flat), .ym_fc2_flat(ym_fc2_flat),
+        .att8_flat(att8_flat)
     );
 
     // An image enters when block 0 is free; a result leaves when the receiver takes it.
@@ -167,6 +169,7 @@ module vit_top #(
                 .xm_fc1(xm_fc1[bi]), .xm_fc2(xm_fc2[bi]),
                 .ym_q_flat(ym_q_flat[bi]), .ym_k_flat(ym_k_flat[bi]), .ym_v_flat(ym_v_flat[bi]),
                 .ym_fc1_flat(ym_fc1_flat[bi]), .ym_fc2_flat(ym_fc2_flat[bi]),
+                .att8_flat(att8_flat[bi]),
                 .head_mask(head_mask[bi]),
                 .out_valid(block_valid[bi + 1]),
                 .out_ready(block_ready[bi + 1]),

@@ -25,7 +25,10 @@ module vit_quant_memory #(
     output logic [`MULT_D_W-1:0]          ym_k_flat   [0:`BLOCKS-1],
     output logic [`MULT_D_W-1:0]          ym_v_flat   [0:`BLOCKS-1],
     output logic [`MULT_DFF_W-1:0]        ym_fc1_flat [0:`BLOCKS-1],
-    output logic [`MULT_D_W-1:0]          ym_fc2_flat [0:`BLOCKS-1]
+    output logic [`MULT_D_W-1:0]          ym_fc2_flat [0:`BLOCKS-1],
+    // Part 4, ATT_INT8 build: QUANT_ROOT/blockN/att8_mult.txt, the 20 INT8 attention
+    // multipliers (qm, km, vm, sqk, sv for heads 0 .. 3), packed as in fixed_params.vh.
+    output logic [`ATT8_W-1:0]            att8_flat [0:`BLOCKS-1]
 );
 
     // Values of the file being read; large enough for the biggest tensor (DFF x D).
@@ -49,7 +52,14 @@ module vit_quant_memory #(
             xm_q[blk] = '0; xm_k[blk] = '0; xm_v[blk] = '0; xm_fc1[blk] = '0; xm_fc2[blk] = '0;
             ym_q_flat[blk] = '0; ym_k_flat[blk] = '0; ym_v_flat[blk] = '0;
             ym_fc1_flat[blk] = '0; ym_fc2_flat[blk] = '0;
+            att8_flat[blk] = '0;
         end
+`ifdef ATT_INT8
+        for (int blk = 0; blk < `BLOCKS; blk = blk + 1) begin
+            read_ints($sformatf("%s/block%0d/att8_mult.txt", QUANT_ROOT, blk + 1), `ATT8_FIELDS * `HEADS);
+            for (int i = 0; i < `ATT8_FIELDS * `HEADS; i = i + 1) att8_flat[blk][i*32 +: 32] = vals[i];
+        end
+`endif
 `ifdef LINEAR_INT8
         for (int blk = 0; blk < `BLOCKS; blk = blk + 1) begin
             string base;

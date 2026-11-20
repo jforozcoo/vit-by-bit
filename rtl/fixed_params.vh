@@ -61,6 +61,12 @@
 `endif
 `endif
 
+// INT8 attention products (Part 4, +define+ATT_INT8, with MONARCH_ATTN and LINEAR_INT8):
+// per block and head five 32-bit multipliers qm, km, vm, sqk, sv (vit_fixed.quantize_att8),
+// packed as att8_flat[(field * HEADS + head) * 32 +: 32], field order qm, km, vm, sqk, sv.
+`define ATT8_FIELDS 5
+`define ATT8_W (`ATT8_FIELDS*`HEADS*32)
+
 // LayerNorm epsilon in LSB (1 = 2^-12).
 `define EPS 1
 
