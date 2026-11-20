@@ -1,0 +1,5 @@
+keep_all     99.4600%   4311       719.0      PASS
+prune4       99.0000%   3699       719.0      PASS
+prune6       98.0100%   3393       719.0      PASS
+balanced6    93.9100%   3393       566.0      PASS
+balanced12   72.4500%   2475       413.0      PASS

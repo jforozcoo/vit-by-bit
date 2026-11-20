@@ -1,0 +1,4 @@
+case=balanced12 samples=10000
+weights of checkpoint/ViT_model.pt (sha256 88ed33458b36)
+float accuracy : 72.5600%
+Q4.12 accuracy : 72.4500%   (agrees with float on 99.5300%)

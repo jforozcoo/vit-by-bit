@@ -1,0 +1,4 @@
+case=prune4 samples=10000
+weights of checkpoint/ViT_model_ft_prune4.pt (sha256 7bdfe9132657)
+float accuracy : 99.3600%
+Q4.12 accuracy : 99.3800%   (agrees with float on 99.9800%)

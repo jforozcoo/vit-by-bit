@@ -1,0 +1,17 @@
+head mask: /home/desarrollo/vit-by-bit/head_masks/balanced6.txt
+epoch 1/3 iter 1/234 loss 0.2072
+epoch 1/3 iter 51/234 loss 0.0122
+epoch 1/3 iter 101/234 loss 0.0275
+epoch 1/3 iter 151/234 loss 0.0417
+epoch 1/3 iter 201/234 loss 0.0350
+epoch 2/3 iter 1/234 loss 0.0081
+epoch 2/3 iter 51/234 loss 0.0108
+epoch 2/3 iter 101/234 loss 0.0201
+epoch 2/3 iter 151/234 loss 0.0288
+epoch 2/3 iter 201/234 loss 0.0162
+epoch 3/3 iter 1/234 loss 0.0040
+epoch 3/3 iter 51/234 loss 0.0056
+epoch 3/3 iter 101/234 loss 0.0043
+epoch 3/3 iter 151/234 loss 0.0168
+epoch 3/3 iter 201/234 loss 0.0100
+checkpoint written to /home/desarrollo/vit-by-bit/checkpoint/ViT_model_ft_balanced6.pt

@@ -1,0 +1,9 @@
+mask,heads_removed,heads_per_block,finetuned,q412_acc,latency_single_image,cycles_between_results,sim
+keep_all,0,4 4 4 4 4 4,no,99.46,4311,719,PASS
+prune4,4,4 2 3 4 3 4,no,99.00,3699,719,PASS
+prune6,6,4 2 3 4 2 3,no,98.01,3393,719,PASS
+balanced6,6,3 3 3 3 3 3,no,93.91,3393,566,PASS
+balanced12,12,2 2 2 2 2 2,no,72.45,2475,413,PASS
+prune4,4,4 2 3 4 3 4,yes,99.38,3699,719,PASS
+balanced6,6,3 3 3 3 3 3,yes,99.28,3393,566,PASS
+balanced12,12,2 2 2 2 2 2,yes,98.86,2475,413,PASS
