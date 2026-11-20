@@ -1,0 +1,5 @@
+case=balanced12 samples=10000 attention=MonarchAttention, block 10, 1 step
+weights of checkpoint/ViT_model_monarch_b10_t1_balanced12.pt (sha256 4e506815c6e8), INT8 scales quant/scales_monarch_b10_t1_balanced12.npz
+float accuracy : 98.6800%
+Q4.12 accuracy : 98.6700%   (agrees with float on 99.9700%)
+INT8  accuracy : 98.6800%   (agrees with float on 99.9000%)

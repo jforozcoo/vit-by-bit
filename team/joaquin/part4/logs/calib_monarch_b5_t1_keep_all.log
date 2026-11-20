@@ -1,0 +1,2 @@
+float test accuracy of checkpoint/ViT_model_monarch_b5_t1_keep_all.pt (every head kept): 99.29%
+scales of 30 layers written to /home/desarrollo/vit-by-bit/quant/scales_monarch_b5_t1_keep_all.npz

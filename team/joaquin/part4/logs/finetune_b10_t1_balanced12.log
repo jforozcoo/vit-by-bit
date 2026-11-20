@@ -1,0 +1,20 @@
+before fine-tuning: 55.45%
+epoch 1/3 iter 1/234 loss 2.4832
+epoch 1/3 iter 51/234 loss 0.1123
+epoch 1/3 iter 101/234 loss 0.1020
+epoch 1/3 iter 151/234 loss 0.1143
+epoch 1/3 iter 201/234 loss 0.0507
+phase=finetune  checkpoint=ViT_model_ft_balanced12.pt  mask=balanced12  block=10  steps=1  macs_vs_exact=0.40  epochs=1  float_acc=98.27
+epoch 2/3 iter 1/234 loss 0.0594
+epoch 2/3 iter 51/234 loss 0.0473
+epoch 2/3 iter 101/234 loss 0.0415
+epoch 2/3 iter 151/234 loss 0.0358
+epoch 2/3 iter 201/234 loss 0.0623
+phase=finetune  checkpoint=ViT_model_ft_balanced12.pt  mask=balanced12  block=10  steps=1  macs_vs_exact=0.40  epochs=2  float_acc=98.64
+epoch 3/3 iter 1/234 loss 0.0427
+epoch 3/3 iter 51/234 loss 0.0360
+epoch 3/3 iter 101/234 loss 0.0374
+epoch 3/3 iter 151/234 loss 0.0458
+epoch 3/3 iter 201/234 loss 0.0173
+phase=finetune  checkpoint=ViT_model_ft_balanced12.pt  mask=balanced12  block=10  steps=1  macs_vs_exact=0.40  epochs=3  float_acc=98.68
+checkpoint written to /home/desarrollo/vit-by-bit/checkpoint/ViT_model_monarch_b10_t1_balanced12.pt
