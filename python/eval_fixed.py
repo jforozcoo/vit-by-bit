@@ -22,17 +22,19 @@ def main():
     parser.add_argument("--case", type=str, default="keep_all", help="head mask: a name in head_masks/ or a path")
     parser.add_argument("--int8", type=str, nargs="?", const="scales_ptq.npz", default=None, metavar="SCALES",
                         help="also evaluate the LINEAR_INT8 build; SCALES is a name in quant/ or a path (default scales_ptq.npz)")
+    parser.add_argument("--monarch", type=int, default=None, metavar="BLOCK",
+                        help="Part 4: one-step MonarchAttention with this block size instead of softmax attention")
     args = parser.parse_args()
 
     source = float_weights_source()
     w = load_float_weights()
     wq = fixed_weights(w)
-    models = {"Q4.12": FixedPointViT(wq)}
+    models = {"Q4.12": FixedPointViT(wq, monarch=args.monarch)}
     if args.int8:
         scales_file = find_input(args.int8, "quant", ".npz")
         scales = load_scales(scales_file)
         check_scales_source(scales, scales_file)
-        models["INT8"] = FixedPointViT(wq, quantize_layers(w, scales))
+        models["INT8"] = FixedPointViT(wq, quantize_layers(w, scales), monarch=args.monarch)
         source += f", INT8 scales {show(scales_file)}"
     mask_file = find_input(args.case, "head_masks", ".txt")
     mask = read_head_mask(mask_file)
@@ -42,12 +44,13 @@ def main():
     pred = {name: [] for name in models}
     for start in range(0, args.samples, 500):
         x = embed(images[start:start + 500], w)
-        float_pred.append(float_forward(x, w, mask).argmax(axis=1))
+        float_pred.append(float_forward(x, w, mask, args.monarch).argmax(axis=1))
         for name, model in models.items():
             pred[name].append([model.forward(xi, mask)[1] for xi in to_fixed(x)])
     float_pred = np.concatenate(float_pred)
 
-    print(f"case={mask_file.stem} samples={args.samples}")
+    attention = "softmax" if args.monarch is None else f"MonarchAttention, block {args.monarch}, 1 step"
+    print(f"case={mask_file.stem} samples={args.samples} attention={attention}")
     print(f"weights of {source}")
     print(f"float accuracy : {np.mean(float_pred == labels):.4%}")
     for name in models:

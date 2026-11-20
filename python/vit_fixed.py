@@ -141,6 +141,40 @@ def build_tanh_lut():
     return sat16(np.floor(np.tanh(x / ONE) * ONE + 0.5))
 
 
+# MonarchAttention (Part 4): p * ln(p) in Q4.12 for every Q0.12 probability p = i / 4096,
+# i = 0 .. 4096. Values lie in [-1/e, 0]; entry 0 is 0 (the limit of p ln p).
+def build_xlogx_lut():
+    p = np.arange(ONE + 1, dtype=np.float64) / ONE
+    v = np.where(p > 0, p * np.log(np.where(p > 0, p, 1.0)), 0.0)
+    return np.floor(v * ONE + 0.5).astype(np.int64)
+
+
+# MonarchAttention with one step (T = 1) in float, for [..., T, d] arrays q, k, v.
+# Tokens are split into T / block blocks of `block` consecutive tokens. The attention row of
+# the query at position j of block l is L[l, j, k] * R[k, j, i]: R picks keys inside block k
+# (softmax over its `block` keys), L picks blocks (softmax over the blocks). With one step,
+# R[k, j, :] uses the query at position j of block k itself, and L adds the entropy of R.
+def monarch_float(q, k, v, block):
+    lead, n, d = q.shape[:-2], q.shape[-2], q.shape[-1]
+    m = n // block
+    qb = q.reshape(*lead, m, block, d)
+    kb = k.reshape(*lead, m, block, d)
+    vb = v.reshape(*lead, m, block, v.shape[-1])
+    s = qb @ np.swapaxes(kb, -1, -2) / math.sqrt(d)                 # [k, j, i]
+    r = np.exp(s - s.max(axis=-1, keepdims=True))
+    r = r / r.sum(axis=-1, keepdims=True)
+    al = r @ kb                                                      # [k, j, d]
+    cl = (r * np.log(np.maximum(r, 1e-300))).sum(axis=-1)            # [k, j]
+    qj = np.swapaxes(qb, -3, -2)                                     # [j, l, d]
+    aj = np.swapaxes(al, -3, -2)                                     # [j, k, d]
+    s = qj @ np.swapaxes(aj, -1, -2) / math.sqrt(d) - np.swapaxes(cl, -1, -2)[..., None, :]   # [j, l, k]
+    lp = np.exp(s - s.max(axis=-1, keepdims=True))
+    lp = lp / lp.sum(axis=-1, keepdims=True)
+    y = np.swapaxes(r @ vb, -3, -2)                                  # [j, k, dv]
+    z = np.swapaxes(lp @ y, -3, -2)                                  # [l, j, dv]
+    return z.reshape(*lead, n, v.shape[-1])
+
+
 # Float weights from weights_float/, keyed by PyTorch parameter name.
 def load_float_weights(folder=FLOAT_DIR):
     if not (Path(folder) / "source.txt").is_file():
@@ -187,7 +221,8 @@ def _layer_norm(x, weight, bias):
 
 
 # Floating-point forward pass from the embedded tokens to the logits, with an optional 6 x 4 head mask.
-def float_forward(x, w, head_mask=None):
+# monarch: None for softmax attention, or a block size for MonarchAttention (Part 4).
+def float_forward(x, w, head_mask=None, monarch=None):
     mask = np.ones((BLOCKS, HEADS)) if head_mask is None else np.asarray(head_mask, dtype=np.float64)
     n = x.shape[0]
     for b in range(BLOCKS):
@@ -196,10 +231,14 @@ def float_forward(x, w, head_mask=None):
         q = (h @ w[p + "attention.wq.weight"].T + w[p + "attention.wq.bias"]).reshape(n, T, HEADS, HEAD_DIM).transpose(0, 2, 1, 3)
         k = (h @ w[p + "attention.wk.weight"].T + w[p + "attention.wk.bias"]).reshape(n, T, HEADS, HEAD_DIM).transpose(0, 2, 1, 3)
         v = (h @ w[p + "attention.wv.weight"].T + w[p + "attention.wv.bias"]).reshape(n, T, HEADS, HEAD_DIM).transpose(0, 2, 1, 3)
-        s = q @ k.transpose(0, 1, 3, 2) / math.sqrt(HEAD_DIM)
-        s = np.exp(s - s.max(axis=-1, keepdims=True))
-        s = s / s.sum(axis=-1, keepdims=True)
-        ctx = (s @ v) * mask[b].reshape(1, HEADS, 1, 1)
+        if monarch is None:
+            s = q @ k.transpose(0, 1, 3, 2) / math.sqrt(HEAD_DIM)
+            s = np.exp(s - s.max(axis=-1, keepdims=True))
+            s = s / s.sum(axis=-1, keepdims=True)
+            ctx = s @ v
+        else:
+            ctx = monarch_float(q, k, v, monarch)
+        ctx = ctx * mask[b].reshape(1, HEADS, 1, 1)
         x = x + ctx.transpose(0, 2, 1, 3).reshape(n, T, D)
         h = _layer_norm(x, w[p + "norm2.weight"], w[p + "norm2.bias"])
         h = gelu(h @ w[p + "fc1.weight"].T + w[p + "fc1.bias"])
@@ -256,13 +295,53 @@ def load_scales(path):
 # numpy '>>' on int64 is an arithmetic shift, the same as '>>>' in the RTL.
 class FixedPointViT:
     # wq: Q4.12 weights (fixed_weights). quant: INT8 parameters (quantize_layers) for the
-    # LINEAR_INT8 build, or None for the 16-bit build.
-    def __init__(self, wq, quant=None):
+    # LINEAR_INT8 build, or None for the 16-bit build. monarch: None for softmax attention,
+    # or a block size (a divisor of 50) for one-step MonarchAttention (Part 4).
+    def __init__(self, wq, quant=None, monarch=None):
+        if monarch is not None and T % monarch:
+            raise ValueError(f"the MonarchAttention block size must divide {T}")
         self.w = wq
         self.quant = quant
+        self.monarch = monarch
         self.exp_lut = build_exp_lut()
         self.gelu_lut = build_gelu_lut()
         self.tanh_lut = build_tanh_lut()
+        self.xlogx_lut = build_xlogx_lut()
+
+    # Softmax along the last axis, as in states H3 .. H5: subtract the row max (clamped to the
+    # exp table's range), exp lookup, then probabilities in Q0.12 by integer division.
+    def softmax(self, score):
+        centered = np.maximum(score - score.max(axis=-1, keepdims=True), MIN16)
+        e = self.exp_lut[centered - MIN16]
+        return (e << FRAC) // e.sum(axis=-1, keepdims=True)
+
+    # Score of a Q8.24 query and a Q8.24 key-like vector: Q4.12, scaled by 1 / sqrt(16).
+    @staticmethod
+    def score(a, b):
+        return sat32(((a @ np.swapaxes(b, -1, -2)) >> 36) >> 2)
+
+    # One-step MonarchAttention in integers, per head (see monarch_float for the math).
+    # q, k: [heads, T, 16] Q8.24; v: [heads, T, 16] Q4.12. Returns the Q4.12 context.
+    #   R-step: r  = softmax_i(score(q[k, j], K[k, i]))           Q0.12, within each block
+    #           al = (r @ K) >> 12                                Q8.24, mean key per (k, j)
+    #           cl = sum_i xlogx_lut[r]                           Q4.12, minus the entropy of r
+    #   L-step: l  = softmax_k(score(q[l, j], al[k, j]) - cl[k, j])   Q0.12, over the blocks
+    #   output: y  = sat16((r @ V) >> 12),  z = sat16((l @ y) >> 12)
+    def monarch_attention(self, q, k, v):
+        blk = self.monarch
+        m = T // blk
+        qb = q.reshape(HEADS, m, blk, HEAD_DIM)
+        kb = k.reshape(HEADS, m, blk, HEAD_DIM)
+        vb = v.reshape(HEADS, m, blk, HEAD_DIM)
+        r = self.softmax(self.score(qb, kb))                                   # [h, k, j, i]
+        al = (r @ kb) >> FRAC                                                  # [h, k, j, d]
+        cl = self.xlogx_lut[r].sum(axis=-1)                                    # [h, k, j]
+        qj = qb.transpose(0, 2, 1, 3)                                          # [h, j, l, d]
+        aj = al.transpose(0, 2, 1, 3)                                          # [h, j, k, d]
+        lp = self.softmax(self.score(qj, aj) - cl.transpose(0, 2, 1)[:, :, None, :])   # [h, j, l, k]
+        y = sat16((r @ vb) >> FRAC).transpose(0, 2, 1, 3)                      # [h, j, k, d]
+        z = sat16((lp @ y) >> FRAC).transpose(0, 2, 1, 3)                      # [h, l, j, d]
+        return z.reshape(HEADS, T, HEAD_DIM)
 
     # Accumulator before the final shift, Q8.24.
     def linear_acc(self, x, weight, bias):
@@ -309,11 +388,11 @@ class FixedPointViT:
         q_full = q_full.reshape(T, HEADS, HEAD_DIM).transpose(1, 0, 2)
         k_full = k_full.reshape(T, HEADS, HEAD_DIM).transpose(1, 0, 2)
         v = v.reshape(T, HEADS, HEAD_DIM).transpose(1, 0, 2)
-        score = sat32(((q_full @ k_full.transpose(0, 2, 1)) >> 36) >> 2)
-        centered = np.maximum(score - score.max(axis=-1, keepdims=True), MIN16)
-        e = self.exp_lut[centered - MIN16]
-        prob = (e << FRAC) // e.sum(axis=-1, keepdims=True)
-        ctx = sat16((prob @ v) >> FRAC)
+        if self.monarch is None:
+            prob = self.softmax(self.score(q_full, k_full))
+            ctx = sat16((prob @ v) >> FRAC)
+        else:
+            ctx = self.monarch_attention(q_full, k_full, v)
         ctx = ctx * np.asarray(mask_row, dtype=np.int64).reshape(HEADS, 1, 1)
         return ctx.transpose(1, 0, 2).reshape(T, D)
 

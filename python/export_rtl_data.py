@@ -97,7 +97,7 @@ def export_golden(model, x_fixed, x_float, w, masks, out_dir, labels, tag):
         results = [model.forward(x, mask) for x in x_fixed]
         golden_logits = np.array([r[0] for r in results])
         golden_pred = np.array([r[1] for r in results])
-        float_pred = float_forward(x_float, w, mask).argmax(axis=1)
+        float_pred = float_forward(x_float, w, mask, model.monarch).argmax(axis=1)
         write_rows(out_dir / case / "golden_logits.txt", golden_logits)
         write_column(out_dir / case / "golden_pred.txt", golden_pred)
         print(f"[{tag}{case}] samples={len(labels)} "
@@ -113,9 +113,16 @@ def main():
     parser.add_argument("--int8", type=str, nargs="?", const="scales_ptq.npz", default=None, metavar="SCALES",
                         help="also export the LINEAR_INT8 parameters and golden data; SCALES is a name in "
                              "quant/ or a path (default scales_ptq.npz)")
+    parser.add_argument("--monarch", type=int, default=None, metavar="BLOCK",
+                        help="Part 4: golden outputs of one-step MonarchAttention with this block size "
+                             "(simulate with ./run_sim.sh --monarch)")
     args = parser.parse_args()
     if not 1 <= args.samples <= 10000:
         raise SystemExit("--samples must be between 1 and 10000 (the MNIST test set)")
+    if args.monarch is not None and (args.monarch < 1 or 50 % args.monarch):
+        raise SystemExit("--monarch: the block size must divide 50")
+    # Noted in source.txt; run_sim.sh reads it to pick the matching build.
+    attention = "" if args.monarch is None else f", MonarchAttention block {args.monarch}"
 
     # Check every input before anything is written.
     cases = args.cases or sorted(p.stem for p in MASK_DIR.glob("*.txt"))
@@ -150,21 +157,21 @@ def main():
     write_column(DATA_DIR / "label.txt", labels)
     (DATA_DIR / "sample_count.txt").write_text(f"{args.samples}\n")
 
-    export_golden(FixedPointViT(wq), x_fixed, x_float, w, masks, DATA_DIR, labels, "")
+    export_golden(FixedPointViT(wq, monarch=args.monarch), x_fixed, x_float, w, masks, DATA_DIR, labels, "")
     print(f"Weights written to {WEIGHT_DIR}")
     print(f"Test data written to {DATA_DIR}")
 
     if scales is not None:
         quant = quantize_layers(w, scales)
         export_quant(quant)
-        export_golden(FixedPointViT(wq, quant), x_fixed, x_float, w, masks, int8_dir, labels, "int8 ")
-        (int8_dir / "source.txt").write_text(f"weights of {source}, INT8 scales {show(scales_file)}\n")
+        export_golden(FixedPointViT(wq, quant, monarch=args.monarch), x_fixed, x_float, w, masks, int8_dir, labels, "int8 ")
+        (int8_dir / "source.txt").write_text(f"weights of {source}, INT8 scales {show(scales_file)}{attention}\n")
         print(f"INT8 parameters written to {QUANT_DIR}")
         print(f"INT8 test data written to {int8_dir}")
     elif had_int8:
         print("Removed the INT8 test data (data/int8/): the INT8 build also uses weights/, which "
               "this export replaced. Export with --int8 before simulating the INT8 build again.")
-    (DATA_DIR / "source.txt").write_text(f"weights of {source}\n")
+    (DATA_DIR / "source.txt").write_text(f"weights of {source}{attention}\n")
 
 
 if __name__ == "__main__":
