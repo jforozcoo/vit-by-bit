@@ -1,0 +1,5 @@
+case=keep_all samples=10000 attention=MonarchAttention, block 5, 1 step
+weights of checkpoint/ViT_model_monarch_b5_t1_keep_all.pt (sha256 e7e619c90cc8), INT8 scales quant/scales_monarch_b5_t1_keep_all.npz, INT8 attention quant/att8_monarch_b5_t1_keep_all.npz
+float accuracy : 99.2900%
+Q4.12 accuracy : 99.3000%   (agrees with float on 99.9900%)
+INT8  accuracy : 99.2600%   (agrees with float on 99.9300%)

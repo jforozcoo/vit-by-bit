@@ -183,3 +183,106 @@ fewer softmax units. After this change all 8 simulations pass again with identic
 - Latency, cycles / result: `run_sim.sh`, every row `RESULT: PASS` with that model's weights
   (logs `logs/sim_*.log`, Part 2 and Part 3 logs for the softmax rows).
 - Speed-up: 4311 / latency. Every row is at or above the 98.5 % limit.
+
+## 8. INT8 attention products: accuracy (float simulation of the rounding)
+
+Idea: quantize the operands of Q·Kᵀ and P·V (or Monarch's M1, M5, M6, M10) to 8 bits. Under
+the course rule (an 8-bit multiplier = 1/4 of a 16-bit one), each 800-lane 16-bit array becomes
+3200 8-bit lanes, so those steps get about 4x faster.
+
+Scheme (`int8_attention.py`): Q, K, V symmetric int8, one scale per (block, head), calibrated on
+8 training batches; probabilities unsigned 8 bit (0..255); Monarch's mean keys and y reuse
+the scales of K and V; the entropy term keeps the 12-bit probabilities. Results in
+`int8_attention_results.csv`, log `logs/int8att_ptq.log`.
+
+| Attention | Model | No rounding | INT8, 8-bit probs | INT8, 7-bit probs |
+|---|---|---|---|---|
+| softmax | ViT_model, keep_all | 99.46 % | 99.45 % | 99.48 % |
+| softmax | ft_balanced12 | 98.84 % | 98.82 % | 98.82 % |
+| Monarch B = 5 | monarch keep_all | 99.29 % | 99.29 % | 99.29 % |
+| Monarch B = 5 | monarch balanced12 | 98.85 % | **98.84 %** | 98.83 % |
+
+INT8 attention costs at most 0.02 points, with no retraining. Sanity check that the rounding is
+really applied (Monarch balanced12): 4-bit operands and 16-level probabilities give 97.99 %,
+3-bit and 4 levels give 61.82 %.
+
+Not yet included: the INT8 linear layers at the same time (about 0.01-0.02 points in Part 3),
+and the exact integer rounding of the golden model. Both still to be confirmed bit-exact.
+
+Estimated cycles (formula, not measured), INT8 linear layers, balanced12:
+
+| Design | Attention cycles per head | Latency | Speed-up |
+|---|---|---|---|
+| Monarch, 16-bit attention (now) | 36 | 783 | 5.51x |
+| softmax, INT8 attention | 13 + 13 + 3 = 29 | ~699 | ~6.2x |
+| Monarch, INT8 attention | 2 + 2 + 3 + 3 + 6 = 16 | ~543 | ~7.9x |
+
+## 9. INT8 attention products in the golden model and the RTL (`+define+ATT_INT8`)
+
+Integer scheme (`vit_fixed.FixedPointViT.monarch_attention_int8`, the same rounding as the INT8
+linear layers):
+
+| Step | Integer computation |
+|---|---|
+| Q, K, V to int8 (in H1) | `clip((x * m + 2^23) >> 24, -127, 127)`, one multiplier per (block, head) |
+| R and L scores (M1, M6) | `(sum q8 * k8 (or al8) * sqk + 2^23) >> 24`, Q4.12 |
+| probabilities to 8 bit | `(p * 255 + 2048) >> 12`, 0..255 (x255 = shift and subtract) |
+| mean keys, y (M5) | `clip((sum r8 * k8 (or v8) * 65793 + 2^23) >> 24)`; 65793 = 2^16 + 2^8 + 1 |
+| context (M10) | `sat16((sum l8 * y8 * sv + 2^23) >> 24)` |
+
+Files: `calibrate_att8.py` (per-head scales from 8 training batches, with Monarch in the model),
+`quant/att8_*.npz`, `quant/blockN/att8_mult.txt` (20 multipliers per block, read by
+`vit_quant_memory.sv` and passed to each block through `vit_top.sv`), `--att8` in
+`export_rtl_data.py` and `eval_fixed.py`; `run_sim.sh --int8 --monarch` picks the ATT_INT8 build
+when the export has it.
+
+RTL: the two attention arrays become 3200 int8 lanes each (= 800 + 800 16-bit lanes under the
+course rule); M1, M5, M6, M10 process 4 positions or query blocks per cycle. Per kept head:
+M1 2 + M2-M4 3 + M5 2 + M6 3 + M7-M9 3 + M10 3 = **16 cycles** (36 before, 103 originally).
+Block occupancy on INT8: `33 + 29h`.
+
+One bug found on the way: a part-select is unsigned in SystemVerilog, so `>>>` on it was a
+logical shift and turned negative Q/K values into +127 (all 20 images mismatched, cycle counts
+already right). Fixed with `$signed(...)`; the simulation then passed bit-exactly.
+
+Accuracy (10,000 test images, golden model of the ATT_INT8 build):
+
+| Model | Float | 16-bit | INT8 linear + INT8 attention |
+|---|---|---|---|
+| Monarch B = 5, balanced12 | 98.85 % | 98.86 % | **98.85 %** |
+| Monarch B = 5, keep_all | 99.29 % | 99.30 % | 99.26 % |
+
+Simulations (`run_monarch_sims.sh`, every build with its own trained model, all `RESULT: PASS`):
+
+| Build | balanced12 | keep_all |
+|---|---|---|
+| INT8 linear + Monarch + INT8 attention | **543 / 91** | 891 / 149 |
+| INT8 linear + Monarch | 783 / 131 | 1371 / 229 |
+| 16-bit + Monarch | 1671 / 279 | 2703 / 451 |
+| original INT8 | 1587 / 265 | 2979 / 497 |
+| original 16-bit | 2475 / 413 | 4311 / 719 |
+
+(latency / cycles between results)
+
+### Resources of the ATT_INT8 attention engine (per block)
+
+| | Original H2-H6 | ATT_INT8 Monarch |
+|---|---|---|
+| Attention multipliers | 800 + 800 (16 bit) | 3200 + 3200 (8 bit) = 800 + 800 16-bit equivalent |
+| Softmax: subtract, exp lookups, dividers | 2500 each | 250 + 500 |
+| p ln p table | - | 4097 x 16 bit, up to 200 reads per cycle |
+| Rescaling multipliers (32-bit x small) | - | Q/K/V to int8 in H1: 192; scores: 200 (M1, M6); context: 320 (M10). Never more than 320 in one cycle |
+
+The rescaling multipliers play the same role as the `x_mult` / `y_mult` multipliers of the INT8
+linear units, which the course leaves out of the comparison; we list them anyway. The /255
+steps use shifts and adds only.
+
+## 10. Final comparison
+
+| Attention | Linear | Heads | Accuracy | Latency | Speed-up | Cycles / result |
+|---|---|---|---|---|---|---|
+| softmax | 16-bit | 4 | 99.46 % | 4311 | 1.00x | 719 |
+| softmax | INT8 | 2 (balanced12) | 98.84 % | 1587 | 2.72x | 265 |
+| Monarch | INT8 | 2 (balanced12) | 98.84 % | 783 | 5.51x | 131 |
+| Monarch + INT8 attention | INT8 | 4 | 99.26 % | 891 | 4.84x | 149 |
+| **Monarch + INT8 attention** | **INT8** | **2 (balanced12)** | **98.85 %** | **543** | **7.94x** | **91** |

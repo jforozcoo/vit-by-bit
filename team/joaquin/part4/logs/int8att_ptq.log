@@ -1,0 +1,12 @@
+phase=no_quant  attention=softmax  checkpoint=ViT_model.pt  mask=keep_all  prob_levels=-  epochs=0  float_acc=99.46
+phase=ptq  attention=softmax  checkpoint=ViT_model.pt  mask=keep_all  prob_levels=255  epochs=0  float_acc=99.45
+phase=ptq  attention=softmax  checkpoint=ViT_model.pt  mask=keep_all  prob_levels=127  epochs=0  float_acc=99.48
+phase=no_quant  attention=softmax  checkpoint=ViT_model_ft_balanced12.pt  mask=balanced12  prob_levels=-  epochs=0  float_acc=98.84
+phase=ptq  attention=softmax  checkpoint=ViT_model_ft_balanced12.pt  mask=balanced12  prob_levels=255  epochs=0  float_acc=98.82
+phase=ptq  attention=softmax  checkpoint=ViT_model_ft_balanced12.pt  mask=balanced12  prob_levels=127  epochs=0  float_acc=98.82
+phase=no_quant  attention=monarch  checkpoint=ViT_model_monarch_b5_t1_keep_all.pt  mask=keep_all  prob_levels=-  epochs=0  float_acc=99.29
+phase=ptq  attention=monarch  checkpoint=ViT_model_monarch_b5_t1_keep_all.pt  mask=keep_all  prob_levels=255  epochs=0  float_acc=99.29
+phase=ptq  attention=monarch  checkpoint=ViT_model_monarch_b5_t1_keep_all.pt  mask=keep_all  prob_levels=127  epochs=0  float_acc=99.29
+phase=no_quant  attention=monarch  checkpoint=ViT_model_monarch_b5_t1_balanced12.pt  mask=balanced12  prob_levels=-  epochs=0  float_acc=98.85
+phase=ptq  attention=monarch  checkpoint=ViT_model_monarch_b5_t1_balanced12.pt  mask=balanced12  prob_levels=255  epochs=0  float_acc=98.84
+phase=ptq  attention=monarch  checkpoint=ViT_model_monarch_b5_t1_balanced12.pt  mask=balanced12  prob_levels=127  epochs=0  float_acc=98.83

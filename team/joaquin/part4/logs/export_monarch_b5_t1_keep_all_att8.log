@@ -1,0 +1,6 @@
+[keep_all] samples=20 fixed_acc=1.0000 float_acc=1.0000 fixed_vs_float_agree=1.0000
+Weights written to /home/desarrollo/vit-by-bit/weights
+Test data written to /home/desarrollo/vit-by-bit/data
+[int8 keep_all] samples=20 fixed_acc=1.0000 float_acc=1.0000 fixed_vs_float_agree=1.0000
+INT8 parameters written to /home/desarrollo/vit-by-bit/quant
+INT8 test data written to /home/desarrollo/vit-by-bit/data/int8

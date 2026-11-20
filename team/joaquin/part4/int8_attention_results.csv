@@ -1,0 +1,13 @@
+phase,attention,checkpoint,mask,prob_levels,epochs,float_acc
+no_quant,softmax,ViT_model.pt,keep_all,-,0,99.46
+ptq,softmax,ViT_model.pt,keep_all,255,0,99.45
+ptq,softmax,ViT_model.pt,keep_all,127,0,99.48
+no_quant,softmax,ViT_model_ft_balanced12.pt,balanced12,-,0,98.84
+ptq,softmax,ViT_model_ft_balanced12.pt,balanced12,255,0,98.82
+ptq,softmax,ViT_model_ft_balanced12.pt,balanced12,127,0,98.82
+no_quant,monarch,ViT_model_monarch_b5_t1_keep_all.pt,keep_all,-,0,99.29
+ptq,monarch,ViT_model_monarch_b5_t1_keep_all.pt,keep_all,255,0,99.29
+ptq,monarch,ViT_model_monarch_b5_t1_keep_all.pt,keep_all,127,0,99.29
+no_quant,monarch,ViT_model_monarch_b5_t1_balanced12.pt,balanced12,-,0,98.85
+ptq,monarch,ViT_model_monarch_b5_t1_balanced12.pt,balanced12,255,0,98.84
+ptq,monarch,ViT_model_monarch_b5_t1_balanced12.pt,balanced12,127,0,98.83
