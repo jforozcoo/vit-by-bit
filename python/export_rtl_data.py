@@ -22,9 +22,9 @@ from pathlib import Path
 import numpy as np
 
 from vit_fixed import (
-    BLOCKS, QLAYERS, ROOT, FixedPointViT, embed, find_input, fixed_weights, float_forward,
+    ATT8_FIELDS, BLOCKS, QLAYERS, ROOT, FixedPointViT, embed, find_input, fixed_weights, float_forward,
     check_scales_source, float_weights_source, load_float_weights, load_mnist_test, load_scales,
-    quantize_layers, read_head_mask, show, to_fixed,
+    quantize_att8, quantize_layers, read_head_mask, show, to_fixed,
 )
 
 WEIGHT_DIR = ROOT / "weights"
@@ -116,7 +116,12 @@ def main():
     parser.add_argument("--monarch", type=int, default=None, metavar="BLOCK",
                         help="Part 4: golden outputs of one-step MonarchAttention with this block size "
                              "(simulate with ./run_sim.sh --monarch)")
+    parser.add_argument("--att8", type=str, default=None, metavar="SCALES",
+                        help="Part 4: INT8 attention products in the INT8 model (needs --int8 and --monarch); "
+                             "SCALES is a name in quant/ or a path")
     args = parser.parse_args()
+    if args.att8 and not (args.int8 and args.monarch):
+        raise SystemExit("--att8 needs --int8 and --monarch")
     if not 1 <= args.samples <= 10000:
         raise SystemExit("--samples must be between 1 and 10000 (the MNIST test set)")
     if args.monarch is not None and (args.monarch < 1 or 50 % args.monarch):
@@ -137,6 +142,12 @@ def main():
     scales = load_scales(scales_file) if scales_file else None
     if scales is not None:
         check_scales_source(scales, scales_file)
+    att8 = att8_file = None
+    if args.att8:
+        att8_file = find_input(args.att8, "quant", ".npz")
+        att8_scales = load_scales(att8_file)
+        check_scales_source(att8_scales, att8_file)
+        att8 = quantize_att8(att8_scales)
 
     # The notes are written last: until then the exported data count as incomplete.
     int8_dir = DATA_DIR / "int8"
@@ -164,8 +175,14 @@ def main():
     if scales is not None:
         quant = quantize_layers(w, scales)
         export_quant(quant)
-        export_golden(FixedPointViT(wq, quant, monarch=args.monarch), x_fixed, x_float, w, masks, int8_dir, labels, "int8 ")
-        (int8_dir / "source.txt").write_text(f"weights of {source}, INT8 scales {show(scales_file)}{attention}\n")
+        if att8 is not None:
+            for b in range(BLOCKS):
+                write_column(QUANT_DIR / f"block{b + 1}" / "att8_mult.txt",
+                             np.concatenate([att8[f"encoder.{b}."][f] for f in ATT8_FIELDS]))
+        export_golden(FixedPointViT(wq, quant, monarch=args.monarch, att8=att8), x_fixed, x_float, w, masks,
+                      int8_dir, labels, "int8 ")
+        note = "" if att8 is None else f", INT8 attention {show(att8_file)}"
+        (int8_dir / "source.txt").write_text(f"weights of {source}, INT8 scales {show(scales_file)}{attention}{note}\n")
         print(f"INT8 parameters written to {QUANT_DIR}")
         print(f"INT8 test data written to {int8_dir}")
     elif had_int8:

@@ -284,6 +284,33 @@ def quantize_layers(w, scales):
     return quant
 
 
+# Part 4: INT8 attention products (MonarchAttention). Real scales -> integers, per block:
+#   scales["encoder.<b>.att.{q,k,v}_scale"]  one scale per head (max|x| / 127)
+# For each block the result holds, per head (arrays of length HEADS):
+#   qm, km, vm  round(2^24 / (4096 * s)): a Q4.12 value x becomes clip((x * m + 2^23) >> 24)
+#   sqk         round(s_q * s_k / 4 * 4096 * 2^24): int sum of q8 * k8 -> Q4.12 score
+#   sv          round(s_v / 255 * 4096 * 2^24): int sum of p8 * y8 -> Q4.12 context
+ATT8_FIELDS = ("qm", "km", "vm", "sqk", "sv")
+PROB8 = 255                        # probabilities in 8 bit: 0 .. 255 stands for 0 .. 1
+DIV255 = round((1 << QSHIFT) / 255)  # 65793 = 2^16 + 2^8 + 1: a sum of shifts in hardware
+
+
+def quantize_att8(scales):
+    att8 = {}
+    for b in range(BLOCKS):
+        s = {n: np.asarray(scales[f"encoder.{b}.att.{n}_scale"], dtype=np.float64) for n in "qkv"}
+        if any(np.any(v <= 0) for v in s.values()):
+            raise ValueError(f"block {b}: attention scales must be positive")
+        p = {n + "m": round_half_up((1 << QSHIFT) / (ONE * s[n])) for n in "qkv"}
+        p["sqk"] = round_half_up(s["q"] * s["k"] / 4 * ONE * (1 << QSHIFT))
+        p["sv"] = round_half_up(s["v"] / PROB8 * ONE * (1 << QSHIFT))
+        for name, v in p.items():
+            if np.any(v <= 0) or np.any(v >= (1 << 31)):
+                raise ValueError(f"block {b}: attention multiplier {name} does not fit in 31 bits")
+        att8[f"encoder.{b}."] = p
+    return att8
+
+
 # Scales saved by a quantization script (numpy .npz, keys as in quantize_layers, plus the
 # name of the calibrated checkpoint under "checkpoint").
 def load_scales(path):
@@ -296,13 +323,17 @@ def load_scales(path):
 class FixedPointViT:
     # wq: Q4.12 weights (fixed_weights). quant: INT8 parameters (quantize_layers) for the
     # LINEAR_INT8 build, or None for the 16-bit build. monarch: None for softmax attention,
-    # or a block size (a divisor of 50) for one-step MonarchAttention (Part 4).
-    def __init__(self, wq, quant=None, monarch=None):
+    # or a block size (a divisor of 50) for one-step MonarchAttention (Part 4). att8: INT8
+    # attention products (quantize_att8), only with quant and monarch.
+    def __init__(self, wq, quant=None, monarch=None, att8=None):
         if monarch is not None and T % monarch:
             raise ValueError(f"the MonarchAttention block size must divide {T}")
+        if att8 is not None and (quant is None or monarch is None):
+            raise ValueError("INT8 attention needs the INT8 linear layers and MonarchAttention")
         self.w = wq
         self.quant = quant
         self.monarch = monarch
+        self.att8 = att8
         self.exp_lut = build_exp_lut()
         self.gelu_lut = build_gelu_lut()
         self.tanh_lut = build_tanh_lut()
@@ -342,6 +373,38 @@ class FixedPointViT:
         y = sat16((r @ vb) >> FRAC).transpose(0, 2, 1, 3)                      # [h, j, k, d]
         z = sat16((lp @ y) >> FRAC).transpose(0, 2, 1, 3)                      # [h, l, j, d]
         return z.reshape(HEADS, T, HEAD_DIM)
+
+    # The same with INT8 operands for every product (Part 4); a = quantize_att8()[block].
+    # q, k: [heads, T, 16] Q8.24 (Q4.12 << 12 in the INT8 build); v: Q4.12.
+    #   q8, k8, v8 = clip((x * m + 2^23) >> 24, -127, 127)       per-head multipliers
+    #   R scores   = (q8 . k8 * sqk + 2^23) >> 24                 Q4.12
+    #   r8         = (r * 255 + 2048) >> 12                       0 .. 255
+    #   al8, y8    = clip((sum r8 * k8 (or v8) * 65793 + 2^23) >> 24, -127, 127)
+    #   L scores   = (q8 . al8 * sqk + 2^23) >> 24 - cl           (cl from the 12-bit r)
+    #   l8         = (l * 255 + 2048) >> 12
+    #   context    = sat16((sum l8 * y8 * sv + 2^23) >> 24)       Q4.12
+    def monarch_attention_int8(self, q, k, v, a):
+        half = 1 << (QSHIFT - 1)
+        per_head = lambda m: np.asarray(m, dtype=np.int64).reshape(HEADS, 1, 1, 1)
+        to8 = lambda x, m: np.clip((x * m + half) >> QSHIFT, -QMAX, QMAX)
+        rescale = lambda acc, m: (acc * m + half) >> QSHIFT
+        prob8 = lambda p: (p * PROB8 + (1 << (FRAC - 1))) >> FRAC
+        blk = self.monarch
+        m = T // blk
+        qb = to8((q >> FRAC).reshape(HEADS, m, blk, HEAD_DIM), per_head(a["qm"]))
+        kb = to8((k >> FRAC).reshape(HEADS, m, blk, HEAD_DIM), per_head(a["km"]))
+        vb = to8(v.reshape(HEADS, m, blk, HEAD_DIM), per_head(a["vm"]))
+        r = self.softmax(rescale(qb @ kb.transpose(0, 1, 3, 2), per_head(a["sqk"])))   # [h, k, j, i]
+        cl = self.xlogx_lut[r].sum(axis=-1)                                          # [h, k, j]
+        r8 = prob8(r)
+        al8 = to8(r8 @ kb, DIV255)                                                   # [h, k, j, d]
+        y8 = to8(r8 @ vb, DIV255)
+        qj = qb.transpose(0, 2, 1, 3)                                                # [h, j, l, d]
+        aj = al8.transpose(0, 2, 1, 3)                                               # [h, j, k, d]
+        ls = rescale(qj @ aj.transpose(0, 1, 3, 2), per_head(a["sqk"])) - cl.transpose(0, 2, 1)[:, :, None, :]
+        l8 = prob8(self.softmax(ls))                                                 # [h, j, l, k]
+        z = sat16(rescale(l8 @ y8.transpose(0, 2, 1, 3), per_head(a["sv"])))         # [h, j, l, d]
+        return z.transpose(0, 2, 1, 3).reshape(HEADS, T, HEAD_DIM)
 
     # Accumulator before the final shift, Q8.24.
     def linear_acc(self, x, weight, bias):
@@ -391,6 +454,8 @@ class FixedPointViT:
         if self.monarch is None:
             prob = self.softmax(self.score(q_full, k_full))
             ctx = sat16((prob @ v) >> FRAC)
+        elif self.att8 is not None:
+            ctx = self.monarch_attention_int8(q_full, k_full, v, self.att8[p])
         else:
             ctx = self.monarch_attention(q_full, k_full, v)
         ctx = ctx * np.asarray(mask_row, dtype=np.int64).reshape(HEADS, 1, 1)

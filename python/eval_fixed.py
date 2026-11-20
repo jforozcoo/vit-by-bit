@@ -11,8 +11,8 @@ import numpy as np
 
 from vit_fixed import (
     FixedPointViT, check_scales_source, embed, find_input, fixed_weights, float_forward,
-    float_weights_source, load_float_weights, load_mnist_test, load_scales, quantize_layers,
-    read_head_mask, show, to_fixed,
+    float_weights_source, load_float_weights, load_mnist_test, load_scales, quantize_att8,
+    quantize_layers, read_head_mask, show, to_fixed,
 )
 
 
@@ -24,7 +24,12 @@ def main():
                         help="also evaluate the LINEAR_INT8 build; SCALES is a name in quant/ or a path (default scales_ptq.npz)")
     parser.add_argument("--monarch", type=int, default=None, metavar="BLOCK",
                         help="Part 4: one-step MonarchAttention with this block size instead of softmax attention")
+    parser.add_argument("--att8", type=str, default=None, metavar="SCALES",
+                        help="Part 4: INT8 attention products in the INT8 model (needs --int8 and --monarch); "
+                             "SCALES is a name in quant/ or a path")
     args = parser.parse_args()
+    if args.att8 and not (args.int8 and args.monarch):
+        raise SystemExit("--att8 needs --int8 and --monarch")
 
     source = float_weights_source()
     w = load_float_weights()
@@ -34,8 +39,16 @@ def main():
         scales_file = find_input(args.int8, "quant", ".npz")
         scales = load_scales(scales_file)
         check_scales_source(scales, scales_file)
-        models["INT8"] = FixedPointViT(wq, quantize_layers(w, scales), monarch=args.monarch)
+        att8 = None
+        if args.att8:
+            att8_file = find_input(args.att8, "quant", ".npz")
+            att8_scales = load_scales(att8_file)
+            check_scales_source(att8_scales, att8_file)
+            att8 = quantize_att8(att8_scales)
+        models["INT8"] = FixedPointViT(wq, quantize_layers(w, scales), monarch=args.monarch, att8=att8)
         source += f", INT8 scales {show(scales_file)}"
+        if att8 is not None:
+            source += f", INT8 attention {show(att8_file)}"
     mask_file = find_input(args.case, "head_masks", ".txt")
     mask = read_head_mask(mask_file)
     images, labels = load_mnist_test(args.samples)
