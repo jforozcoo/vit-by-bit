@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="510" viewBox="0 0 680 510">
+<style>
+text { font-family: Helvetica, Arial, sans-serif; }
+.th { font-size: 14px; font-weight: 600; }
+.ts { font-size: 12px; }
+.gray rect { fill: #F1EFE8; stroke: #5F5E5A; } .gray .th { fill: #444441; } .gray .ts { fill: #5F5E5A; }
+.purple rect { fill: #EEEDFE; stroke: #534AB7; } .purple .th { fill: #3C3489; } .purple .ts { fill: #534AB7; }
+.coral rect { fill: #FAECE7; stroke: #993C1D; } .coral .th { fill: #712B13; } .coral .ts { fill: #993C1D; }
+.arr { stroke: #5F5E5A; stroke-width: 1.2; fill: none; }
+.lg { fill: #444441; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0" y="0" width="680" height="510" fill="#FFFFFF"/>
+<g class="gray"><rect x="50" y="30" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="115" y="49" text-anchor="middle" dominant-baseline="central">IDLE: accept</text><text class="ts" x="115" y="68" text-anchor="middle" dominant-baseline="central">1 cycle</text></g>
+<g class="gray"><rect x="200" y="30" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="265" y="49" text-anchor="middle" dominant-baseline="central">LayerNorm 1</text><text class="ts" x="265" y="68" text-anchor="middle" dominant-baseline="central">1 cycle</text></g>
+<line x1="180" y1="58" x2="196" y2="58" class="arr" marker-end="url(#arrow)"/>
+<path d="M265 86 L265 100 L115 100 L115 158" class="arr" marker-end="url(#arrow)"/>
+<rect x="24" y="116" width="632" height="136" rx="12" fill="none" stroke="#888780" stroke-width="0.8" stroke-dasharray="5 4"/>
+<text class="th lg" x="640" y="134" text-anchor="end" dominant-baseline="central">Repeat for each kept head</text>
+<text class="ts lg" x="640" y="150" text-anchor="end" dominant-baseline="central">mask bit = 1; 103 + L cycles</text>
+<g class="coral"><rect x="50" y="162" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="115" y="181" text-anchor="middle" dominant-baseline="central">H1: Q, K, V</text><text class="ts" x="115" y="200" text-anchor="middle" dominant-baseline="central">L cycles</text></g>
+<g class="purple"><rect x="200" y="162" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="265" y="181" text-anchor="middle" dominant-baseline="central">H2: Q x K^T</text><text class="ts" x="265" y="200" text-anchor="middle" dominant-baseline="central">50 cycles</text></g>
+<g class="gray"><rect x="350" y="162" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="415" y="181" text-anchor="middle" dominant-baseline="central">H3-H5 softmax</text><text class="ts" x="415" y="200" text-anchor="middle" dominant-baseline="central">3 cycles</text></g>
+<g class="purple"><rect x="500" y="162" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="565" y="181" text-anchor="middle" dominant-baseline="central">H6: P x V</text><text class="ts" x="565" y="200" text-anchor="middle" dominant-baseline="central">50 cycles</text></g>
+<line x1="180" y1="190" x2="196" y2="190" class="arr" marker-end="url(#arrow)"/><line x1="330" y1="190" x2="346" y2="190" class="arr" marker-end="url(#arrow)"/><line x1="480" y1="190" x2="496" y2="190" class="arr" marker-end="url(#arrow)"/>
+<text class="ts lg" x="340" y="238" text-anchor="middle" dominant-baseline="central">↻ back to H1 for the next kept head</text>
+<path d="M565 218 L565 268 L115 268 L115 290" class="arr" marker-end="url(#arrow)"/>
+<g class="gray"><rect x="50" y="294" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="115" y="313" text-anchor="middle" dominant-baseline="central">Residual 1</text><text class="ts" x="115" y="332" text-anchor="middle" dominant-baseline="central">1 cycle</text></g>
+<g class="gray"><rect x="200" y="294" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="265" y="313" text-anchor="middle" dominant-baseline="central">LayerNorm 2</text><text class="ts" x="265" y="332" text-anchor="middle" dominant-baseline="central">1 cycle</text></g>
+<g class="coral"><rect x="350" y="294" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="415" y="313" text-anchor="middle" dominant-baseline="central">FC1 64 to 128</text><text class="ts" x="415" y="332" text-anchor="middle" dominant-baseline="central">L cycles</text></g>
+<g class="gray"><rect x="500" y="294" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="565" y="313" text-anchor="middle" dominant-baseline="central">GELU</text><text class="ts" x="565" y="332" text-anchor="middle" dominant-baseline="central">1 cycle</text></g>
+<line x1="180" y1="322" x2="196" y2="322" class="arr" marker-end="url(#arrow)"/><line x1="330" y1="322" x2="346" y2="322" class="arr" marker-end="url(#arrow)"/><line x1="480" y1="322" x2="496" y2="322" class="arr" marker-end="url(#arrow)"/>
+<path d="M565 350 L565 370 L115 370 L115 390" class="arr" marker-end="url(#arrow)"/>
+<g class="coral"><rect x="50" y="394" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="115" y="413" text-anchor="middle" dominant-baseline="central">FC2 128 to 64</text><text class="ts" x="115" y="432" text-anchor="middle" dominant-baseline="central">L cycles</text></g>
+<g class="gray"><rect x="200" y="394" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="265" y="413" text-anchor="middle" dominant-baseline="central">Residual 2</text><text class="ts" x="265" y="432" text-anchor="middle" dominant-baseline="central">1 cycle</text></g>
+<g class="gray"><rect x="350" y="394" width="130" height="56" rx="8" stroke-width="0.8"/><text class="th" x="415" y="413" text-anchor="middle" dominant-baseline="central">DONE: hand off</text><text class="ts" x="415" y="432" text-anchor="middle" dominant-baseline="central">1+ cycles</text></g>
+<line x1="180" y1="422" x2="196" y2="422" class="arr" marker-end="url(#arrow)"/><line x1="330" y1="422" x2="346" y2="422" class="arr" marker-end="url(#arrow)"/>
+<rect x="40" y="476" width="12" height="12" rx="2" fill="#FAECE7" stroke="#993C1D" stroke-width="0.8"/><text class="ts lg" x="58" y="482" dominant-baseline="central">Linear layer, L = 50 or 13</text>
+<rect x="250" y="476" width="12" height="12" rx="2" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.8"/><text class="ts lg" x="268" y="482" dominant-baseline="central">Attention matmul, not INT8</text>
+<rect x="470" y="476" width="12" height="12" rx="2" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/><text class="ts lg" x="488" y="482" dominant-baseline="central">Single-cycle step</text>
+</svg>
