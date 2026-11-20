@@ -182,16 +182,98 @@ Explain the journey of one image through the accelerator: patch/token formation,
 
 *Figure 1. High-level data path. Annotate the final version with the modules and interfaces you actually inspected.*
 
-### 2.2 Where time goes
+### 2.2 Cycles per encoder block
 
-Use this section to identify the dominant cycle consumers. Reference the relevant RTL modules and explain why the chosen optimization should affect those modules.
+Each encoder block (`transformer_block_head_serial.sv`) is a state machine that holds one image at a time. Every step that works on the whole 50 × 64 token matrix at once (LayerNorm, the softmax steps, GELU, the residual additions) takes **one cycle**. Every step that streams the 50 tokens through a compute unit, one token row per cycle, takes **50 cycles**. The attention steps H1–H6 repeat once for each head the mask keeps. The time one block spends on one image (its *occupancy*) is therefore
 
-| Stage | RTL module | Role | Share of cycles |
-|---|---|---|---:|
-| Attention | `[file / module]` | `[what it computes]` | `[—]%` |
-| Feed-forward | `[file / module]` | `[what it computes]` | `[—]%` |
-| Normalization | `[file / module]` | `[what it computes]` | `[—]%` |
-| Classifier | `[file / module]` | `[what it computes]` | `[—]%` |
+$$
+\text{occupancy} = 7 + 2L + h\,(103 + L), \qquad L = \lceil 50 / \text{LIN\_UNITS} \rceil
+$$
+
+where $h$ is the number of kept heads in that block and $L$ the cycles of one pass through a linear layer: 50 in the 16-bit build (1 unit per layer) and 13 in the INT8 build (4 units per layer, each taking a quarter of the rows).
+
+- **7:** the single-cycle states IDLE (accept the image and sample the head mask), LN1, RES1, LN2, GELU, RES2 and DONE.
+- **2L:** the feed-forward layers FC1 (64 → 128) and FC2 (128 → 64).
+- **103 + L per kept head:** H1 computes $Q_h, K_h, V_h$ ($L$); H2 computes $Q_h K_h^\top$, one query row per cycle (50); H3–H5 are the row max, the exponentials with row sums, and the division (3); H6 computes $P_h V_h$, one row per cycle (50).
+
+With all 4 heads kept, this gives **107 + 153 × 4 = 719 cycles** in the 16-bit build. Where they go:
+
+| Step | RTL unit | What it computes | Cycles | Share |
+|---|---|---|---:|---:|
+| H1 × 4 | `linear_row_unit` (Q, K, V) | Q, K, V projections of each head | 200 | 27.8 % |
+| H2 × 4 | 50 × 16 multipliers in the block | attention scores $Q_h K_h^\top / 4$ | 200 | 27.8 % |
+| H6 × 4 | 16 × 50 multipliers in the block | context $P_h V_h$ | 200 | 27.8 % |
+| FC1 + FC2 | `linear_row_unit` (FC1, FC2) | feed-forward layers | 100 | 13.9 % |
+| H3–H5 × 4 | comparators, `exp_lut`, dividers | softmax | 12 | 1.7 % |
+| LN1, LN2, GELU, RES1, RES2, IDLE, DONE | `norm_stage_50x64`, `gelu_stage_50x128`, `residual_add_50x64` | normalization, activation, residuals, control | 7 | 1.0 % |
+| **Total** | | | **719** | |
+
+Almost all the time (97 %) is spent in the four streamed steps; the attention part alone (H1, H2, H6) is 83 %. The final stage (`final_stage.sv`: the last LayerNorm and the classifier) adds only 3 cycles to the whole image.
+
+### 2.3 Latency of one image: 4311 cycles
+
+$$
+\text{latency} = \sum_{k=1}^{6} (\text{occupancy}_k - 1) + 3 = 6 \times (719 - 1) + 3 = 4311
+$$
+
+- **The −1:** blocks are connected by a valid/ready handshake (`vit_top.sv`). In the cycle where block $k$ sits in DONE with `out_valid = 1`, block $k+1$ sits in IDLE with `in_ready = 1`, so it accepts the image in that same cycle. Block $k$'s last cycle and block $k+1$'s first cycle are the same clock cycle, so each block adds only 718 cycles to an image's path.
+- **The +3:** the final stage needs three more cycles (ENC, MOD and CLS: the final LayerNorms and the classifier with its arg-max) before it raises its result.
+
+The simulation measures exactly `latency_single_image = 4311`.
+
+### 2.4 Pipelining: why a new image can enter early, and what limits throughput
+
+The six blocks and the final stage form a **pipeline**. Each block has its own compute units and registers, holds one image, and returns to IDLE as soon as it hands that image to the next stage. Block 1 can therefore accept image 2 while block 2 is working on image 1. Up to seven images are in flight at once, one per stage (@fig-timing-pipeline).
+
+A stage can't accept a new image until it has handed off its current one. The pipeline as a whole therefore advances at the pace of its **slowest stage**:
+
+$$
+\text{cycles\_between\_results} = \max_k \ \text{occupancy}_k = 719 \quad (\text{every block equal in the baseline})
+$$
+
+The latency is the sum over all the blocks, but the throughput is set by the maximum alone. Pruning and quantization affect the two differently.
+
+![Measured timing of three consecutive images (16-bit build), computed from the handshake rules and checked against the simulated latency and throughput of seven configurations. Top: with every head kept, every block is busy all the time. Bottom: `prune4` shortens blocks 2, 3 and 5, so each image gets through sooner (3699 cycles). But blocks 1, 4 and 6 still need 719 cycles, so results still come out only every 719 cycles, and the shortened blocks sit idle between images.](figures/timing-pipeline.png){#fig-timing-pipeline fig-align="center" width="100%"}
+
+### 2.5 How pruning affects latency and throughput
+
+A pruned head is never visited: `next_kept_head()` skips it, so it costs **zero cycles** and removes one full pass of H1–H6, which is 153 cycles in the 16-bit build. From the formulas:
+
+- **Latency** depends only on the **total** number of kept heads, no matter which block they're in. Each pruned head saves 153 cycles.
+- **Throughput** depends only on the block with the **most** kept heads. Pruning improves throughput only if it lowers that maximum, so pruned heads have to be spread **evenly** over the blocks.
+
+Measured on the RTL (every configuration passes the bit-exact check and matches the formulas to the cycle):
+
+| Mask | Heads kept (B1–B6) | Latency (16-bit) | Cycles / result (16-bit) | Latency (INT8) | Cycles / result (INT8) |
+|---|---|---:|---:|---:|---:|
+| keep_all | 4 4 4 4 4 4 | 4311 | 719 | 2979 | 497 |
+| prune4 (greedy) | 4 2 3 4 3 4 | 3699 | 719 | 2515 | 497 |
+| prune6 (greedy) | 4 2 3 4 2 3 | 3393 | 719 | 2283 | 497 |
+| balanced6 | 3 3 3 3 3 3 | 3393 | 566 | 2283 | 381 |
+| balanced12 | 2 2 2 2 2 2 | 2475 | 413 | 1587 | 265 |
+
+`prune6` and `balanced6` remove the same six heads and have identical latency. But greedy pruning leaves blocks 1 and 4 untouched, so `prune6` gets **no** throughput gain, while `balanced6` brings the slowest block down to 566 cycles (1.27×). When every block keeps the same number of heads, latency and throughput improve by the same factor (`balanced12`: 1.74× on both). The importance ranking alone doesn't produce this: a hardware-aware mask has to account for **where** each head is, not only how important it is.
+
+### 2.6 Why INT8 is faster, and why only 1.45× and not 4×
+
+An 8-bit multiplier takes about a quarter of the area of a 16-bit one, so the INT8 build fits **four** linear units per layer in the area of one 16-bit unit. Each unit processes a quarter of the 50 token rows, so one linear pass drops from $L = 50$ to $L = \lceil 50/4 \rceil = 13$ cycles. The block occupancy becomes $33 + 116h$: **497 cycles** with four heads, and a latency of $6 \times 496 + 3 = 2979$ cycles. Both match the simulation exactly.
+
+![Where the cycles of one encoder block go, with four heads kept. INT8 shrinks only the linear layers (blue). The attention products $QK^\top$ and $PV$ (red) aren't linear layers with stored weights, so they stay 16-bit and keep their 400 cycles.](figures/timing-cycle-breakdown.png){#fig-timing-breakdown fig-align="center" width="90%"}
+
+The speed-up is **1.45×**, far from the 4× increase in linear units, for three reasons:
+
+1. **Only the linear layers get faster.** Q, K, V, FC1 and FC2 are 300 of the 719 cycles (42 %). The products $Q_h K_h^\top$ and $P_h V_h$ (H2, H6) multiply two activations, not an activation by a stored weight, so they aren't quantized. They still use one array each and keep their 50 cycles per head: 400 cycles, more than half the block.
+2. **Amdahl's law.** Even if the linear layers took no time at all, a block would still need 419 cycles, a 1.72× ceiling. With four units, the linear part shrinks from 300 to 78 cycles: 419 + 78 = 497.
+3. **Rounding.** 50 rows over 4 units is 12.5, which takes 13 cycles. The linear layers themselves speed up by 3.85×, not 4×.
+
+INT8 gains a bit **more** on pruned models: 1.45× with every head kept, 1.56× for `balanced12`. Each head is dominated by the unquantized attention products, so a head goes from 153 to 116 cycles, only 1.32× faster. The fixed part of a block (FC1, FC2 and control) goes from 107 to 33 cycles, 3.2× faster. With fewer heads, that fixed part is a larger share of the block.
+
+::: {.callout-note}
+### Timing takeaways
+
+- **Latency** is set by the total work along the pipeline. **Throughput** is set by the slowest block alone, so pruning has to be balanced across blocks to raise throughput.
+- After INT8, the bottleneck is the two attention products. In the fastest configuration (`balanced12` on INT8, 265 cycles per block), H2 and H6 take **200** of the 265 cycles. Any further speed-up has to target $Q K^\top$ and $P V$.
+:::
 
 ## 3. Attention-head pruning
 
