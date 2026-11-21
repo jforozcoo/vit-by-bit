@@ -286,3 +286,63 @@ steps use shifts and adds only.
 | Monarch | INT8 | 2 (balanced12) | 98.84 % | 783 | 5.51x | 131 |
 | Monarch + INT8 attention | INT8 | 4 | 99.26 % | 891 | 4.84x | 149 |
 | **Monarch + INT8 attention** | **INT8** | **2 (balanced12)** | **98.85 %** | **543** | **7.94x** | **91** |
+
+## 11. Comparison of all builds and ablation
+
+All ten simulated builds. Every row is `RESULT: PASS` (bit-exact against the Python model), and
+speed-up = 4311 / latency. "Heads" is the number of heads kept per block (2 = balanced12).
+
+| # | Attention | Linear | Heads | Accuracy | Latency | Speed-up | Cycles / result |
+|---|---|---|---|---|---|---|---|
+| 1 | softmax | 16-bit | 4 | 99.46 % | 4311 | 1.00x | 719 |
+| 2 | softmax | INT8 | 4 | 99.45 % | 2979 | 1.45x | 497 |
+| 3 | softmax | 16-bit | 2 | 98.86 % | 2475 | 1.74x | 413 |
+| 4 | softmax | INT8 | 2 | 98.84 % | 1587 | 2.72x | 265 |
+| 5 | Monarch B = 5 | 16-bit | 4 | 99.30 % | 2703 | 1.59x | 451 |
+| 6 | Monarch B = 5 | INT8 | 4 | 99.29 % | 1371 | 3.14x | 229 |
+| 7 | Monarch B = 5 | 16-bit | 2 | 98.86 % | 1671 | 2.58x | 279 |
+| 8 | Monarch B = 5 | INT8 | 2 | 98.84 % | 783 | 5.51x | 131 |
+| 9 | Monarch + INT8 attention | INT8 | 4 | 99.26 % | 891 | 4.84x | 149 |
+| **10** | **Monarch + INT8 attention** | **INT8** | **2** | **98.85 %** | **543** | **7.94x** | **91** |
+
+### Leave-one-out from the final design (#10)
+
+| Technique removed | Build | Latency | Slowdown | Accuracy |
+|---|---|---|---|---|
+| none | #10 | 543 | - | 98.85 % |
+| INT8 attention products | #8 | 783 | 1.44x | 98.84 % |
+| head pruning | #9 | 891 | 1.64x | 99.26 % |
+| MonarchAttention (and so INT8 attention) | #4 | 1587 | 2.92x | 98.84 % |
+| INT8 linear layers (INT8 attention needs them) | #7 | 1671 | 3.08x | 98.86 % |
+
+### Gain of each technique in every context
+
+| Technique | Pairs compared | Speed-up | Accuracy cost |
+|---|---|---|---|
+| INT8 linear layers | 1->2, 3->4, 5->6, 7->8 | 1.45x, 1.56x, 1.97x, 2.13x | 0.00 - 0.02 pt |
+| Head pruning 4 -> 2 | 1->3, 2->4, 5->7, 6->8, 9->10 | 1.74x, 1.88x, 1.62x, 1.75x, 1.64x | 0.41 - 0.61 pt |
+| MonarchAttention | 1->5, 2->6, 3->7, 4->8 | 1.59x, 2.17x, 1.48x, 2.03x | 0.16 pt (4 heads), 0.00 pt (2 heads) |
+| INT8 attention products | 6->9, 8->10 | 1.54x, 1.44x | 0.03 pt (4 heads), -0.01 pt (2 heads) |
+
+The gains are not independent. Per block the occupancy is `7 + 2L + h(A + L)` (A = attention
+cycles per head), so INT8 linear layers make attention a larger share of the time and Monarch
+pays more on INT8 (2.0-2.2x) than on 16-bit (1.5-1.6x), and the other way round. Head pruning
+is the only technique with a real accuracy cost; the others cost at most 0.16 pt after
+fine-tuning.
+
+### Ablations still to run
+
+1. **Fine-tuning on / off per step.** Known: Monarch without fine-tuning gives 83.85 %
+   (balanced12) and 96.78 % (keep_all), against 98.85 % and 99.29 % after it (section 3).
+   Missing: head pruning alone without fine-tuning, and INT8 attention PTQ against QAT
+   (`int8_attention.py` supports both).
+2. **Monarch block size B in hardware.** `2(B+M)+6` cycles with B·M = 50: 36 for B = 5 and
+   B = 10, 60 for B = 2. B = 10 is no faster and loses accuracy (98.68 %), B = 2 is slower,
+   so B = 5 is the best point.
+3. **INT8 attention without Monarch** (softmax with int8 QK and PV), to show whether the gain
+   depends on Monarch. Python accuracy and a cycle estimate are enough.
+4. **Attention bit width 8 / 6 / 4 / 3.** Known: 4 bits 97.99 %, 3 bits 61.82 % (section 8).
+   Adding 6 bits completes the curve.
+5. **Heads per block 4 / 3 / 2 / 1** as an accuracy-against-latency curve.
+6. **Statistical margin.** 98.85 % is 0.35 pt above the limit; on 10 000 test images one
+   standard error is about 0.1 pt. Two or three fine-tuning seeds would confirm the margin.
