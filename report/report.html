@@ -2428,7 +2428,6 @@ window.Quarto = {
     quarto render report/report.qmd            # HTML and PDF
     quarto render report/report.qmd --to pdf   # PDF only (Canvas submission)
   Look and feel: theme.scss (HTML), preamble.tex and partials/ (PDF), filters/part-summary.lua (both).
-  Remaining placeholders: the contributions table.
 -->
 <div class="hero">
 <p class="hero-course"><span>ELEC 515 course project</span><span>Final report</span></p>
@@ -4163,7 +4162,7 @@ Table 17: Resources of the provided design and of our final design.
 <div id="tbl-contributions" class="quarto-float quarto-figure quarto-figure-center anchored" data-tbl-colwidths="[33,67]">
 <figure class="quarto-float quarto-float-tbl figure">
 <figcaption class="quarto-float-caption-top quarto-float-caption quarto-float-tbl" id="tbl-contributions-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
-Table 18: Contributions of each group member.
+Table 18: Contributions of each group member. Every member also implemented Parts 0–3 of the assignment.
 </figcaption>
 <div aria-describedby="tbl-contributions-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
 <table class="caption-top table">
@@ -4180,23 +4179,23 @@ Table 18: Contributions of each group member.
 <tbody>
 <tr class="odd">
 <td style="text-align: left;">Wanghley Soares Martins</td>
-<td style="text-align: left;">Conceived and implemented the RTL optimizations for hardware acceleration in Part 4, including the shared multiplier pool. Ran the simulations of every combination of head-pruning mask, fine-tuning and quantization setting, which took about 20 hours to finish. Wrote the report.</td>
+<td style="text-align: left;">Designed and implemented the shared multiplier pool (Part 4, Step 3), the largest speed-up of the project. Implemented head importance, the INT8 weight scales and the experiment runner, and ran the simulations of every combination of head-pruning mask, fine-tuning and quantization setting (about 20 hours). Created the Quarto template and wrote the report.</td>
 </tr>
 <tr class="even">
 <td style="text-align: left;">Joaquin Orozco Orozco</td>
-<td style="text-align: left;">Led Parts 1 to 3: the hardware analysis, attention-head pruning and INT8 quantization. Explored MonarchAttention as an alternative for Part 4.</td>
+<td style="text-align: left;">Led Parts 1 to 3: the hardware and timing analysis, attention-head pruning and INT8 quantization. Implemented Steps 4 to 7 of Part 4 (INT8 attention products, shift-only conversions, overlapped heads and the removal of one encoder block) and explored MonarchAttention. Made every result reproducible (Appendix B) and published the report.</td>
 </tr>
 <tr class="odd">
 <td style="text-align: left;">Giovanni Sirtori</td>
-<td style="text-align: left;">[Contribution]</td>
+<td style="text-align: left;">Wrote the INT8 quantization section (Part 3) and contributed its final script and head masks.</td>
 </tr>
 <tr class="even">
 <td style="text-align: left;">Shaharyar Ahmed Khan Tareen</td>
-<td style="text-align: left;">[Contribution]</td>
+<td style="text-align: left;">Helped write Parts 0 and 1, restructure the report and draw the block diagrams. Prepared the presentation slides.</td>
 </tr>
 <tr class="odd">
 <td style="text-align: left;">Wen-Yu Teng</td>
-<td style="text-align: left;">[Contribution]</td>
+<td style="text-align: left;">Implemented the attention-head pruning code, the Part 2 masks and a batch runner for Part 2. Helped restructure the report and prepare the slides.</td>
 </tr>
 </tbody>
 </table>

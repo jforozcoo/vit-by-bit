@@ -102,7 +102,6 @@ execute:
     quarto render report/report.qmd            # HTML and PDF
     quarto render report/report.qmd --to pdf   # PDF only (Canvas submission)
   Look and feel: theme.scss (HTML), preamble.tex and partials/ (PDF), filters/part-summary.lua (both).
-  Remaining placeholders: the contributions table.
 -->
 
 ::: {.content-visible when-format="html"}
@@ -1053,13 +1052,13 @@ and the per-block fixed cost are the next bottlenecks.
 
 | Member | Contributions |
 |:--|:--|
-| Wanghley Soares Martins | Conceived and implemented the RTL optimizations for hardware acceleration in Part 4, including the shared multiplier pool. Ran the simulations of every combination of head-pruning mask, fine-tuning and quantization setting, which took about 20 hours to finish. Wrote the report. |
-| Joaquin Orozco Orozco | Led Parts 1 to 3: the hardware analysis, attention-head pruning and INT8 quantization. Explored MonarchAttention as an alternative for Part 4. |
-| Giovanni Sirtori | [Contribution] |
-| Shaharyar Ahmed Khan Tareen | [Contribution] |
-| Wen-Yu Teng | [Contribution] |
+| Wanghley Soares Martins | Designed and implemented the shared multiplier pool (Part 4, Step 3), the largest speed-up of the project. Implemented head importance, the INT8 weight scales and the experiment runner, and ran the simulations of every combination of head-pruning mask, fine-tuning and quantization setting (about 20 hours). Created the Quarto template and wrote the report. |
+| Joaquin Orozco Orozco | Led Parts 1 to 3: the hardware and timing analysis, attention-head pruning and INT8 quantization. Implemented Steps 4 to 7 of Part 4 (INT8 attention products, shift-only conversions, overlapped heads and the removal of one encoder block) and explored MonarchAttention. Made every result reproducible (Appendix B) and published the report. |
+| Giovanni Sirtori | Wrote the INT8 quantization section (Part 3) and contributed its final script and head masks. |
+| Shaharyar Ahmed Khan Tareen | Helped write Parts 0 and 1, restructure the report and draw the block diagrams. Prepared the presentation slides. |
+| Wen-Yu Teng | Implemented the attention-head pruning code, the Part 2 masks and a batch runner for Part 2. Helped restructure the report and prepare the slides. |
 
-: Contributions of each group member. {#tbl-contributions tbl-colwidths="[33,67]"}
+: Contributions of each group member. Every member also implemented Parts 0–3 of the assignment. {#tbl-contributions tbl-colwidths="[33,67]"}
 
 # References {.unnumbered}
 
