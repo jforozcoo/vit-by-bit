@@ -1,0 +1,69 @@
+# Renders the report with Quarto and publishes it to GitHub Pages:
+# report.html as the site's index.html, and report.pdf next to it.
+# Pull requests only render, to check that the report still builds.
+name: Publish report
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "report/**"
+      - "assets/**"
+      - ".github/workflows/publish-report.yml"
+  pull_request:
+    paths:
+      - "report/**"
+      - "assets/**"
+      - ".github/workflows/publish-report.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-report-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: 1.11.9
+          tinytex: true
+
+      # preamble.tex loads STIX Two and IBM Plex Mono by file name
+      - name: Install the report fonts
+        run: |
+          export PATH="$HOME/.TinyTeX/bin/x86_64-linux:$PATH"
+          tlmgr install stix2-otf plex
+
+      - name: Render HTML and PDF
+        run: quarto render report/report.qmd
+
+      - name: Assemble the site
+        run: |
+          mkdir -p _site
+          cp report/report.html _site/index.html
+          cp report/report.pdf _site/report.pdf
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: render
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

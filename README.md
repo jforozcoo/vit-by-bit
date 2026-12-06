@@ -6,12 +6,12 @@
 
 ELEC 515 course project, final report
 
-[![Report](https://img.shields.io/badge/report-read_online-2547C9.svg)](https://wanghley.github.io/vit-by-bit/)
+[![Report](https://img.shields.io/badge/report-read_online-2547C9.svg)](https://jforozcoo.github.io/vit-by-bit/)
 [![PDF](https://img.shields.io/badge/report-PDF-B83240.svg)](report/report.pdf)
 [![Latency](https://img.shields.io/badge/latency-4%2C311_%E2%86%92_138_cycles-1E7B4F.svg)](#results)
 [![Accuracy](https://img.shields.io/badge/MNIST-98.56%25-9CA3AD.svg)](#results)
 
-**[Read the report](https://wanghley.github.io/vit-by-bit/)** &nbsp;•&nbsp;
+**[Read the report](https://jforozcoo.github.io/vit-by-bit/)** &nbsp;•&nbsp;
 **[PDF](report/report.pdf)** &nbsp;•&nbsp;
 **[Results](#results)** &nbsp;•&nbsp;
 **[What we did](#what-we-did)** &nbsp;•&nbsp;
@@ -48,11 +48,11 @@ spacing of results when images arrive back to back.
 
 | Part | Topic | Main finding |
 |:-:|:--|:--|
-| [0](https://wanghley.github.io/vit-by-bit/#sec-part0) | Setup and baseline | Reproduced 99.46 %, a latency of 4,311 cycles and a result every 719 cycles. |
-| [1](https://wanghley.github.io/vit-by-bit/#sec-part1) | The hardware | One encoder block takes $7 + 2L + h(L + 103)$ cycles (719 for the baseline). The six blocks and the final stage form a pipeline, so the slowest block sets the result interval. |
-| [2](https://wanghley.github.io/vit-by-bit/#sec-part2) | Attention-head pruning | Each pruned head saves 153 cycles of latency wherever it is, but throughput only improves when the busiest block loses a head. Fine-tuned `balanced6` is 1.27× faster at 99.28 %. |
-| [3](https://wanghley.github.io/vit-by-bit/#sec-part3) | INT8 quantization | INT8 linear layers cost no measurable accuracy but give only 1.45×, far below 4×, because 58 % of the cycles are spent outside the linear layers. With `balanced6`: 1.89×. |
-| [4](https://wanghley.github.io/vit-by-bit/#sec-part4) | As fast as possible (bonus) | Seven steps, each removing the bottleneck left by the previous one (below). |
+| [0](https://jforozcoo.github.io/vit-by-bit/#sec-part0) | Setup and baseline | Reproduced 99.46 %, a latency of 4,311 cycles and a result every 719 cycles. |
+| [1](https://jforozcoo.github.io/vit-by-bit/#sec-part1) | The hardware | One encoder block takes $7 + 2L + h(L + 103)$ cycles (719 for the baseline). The six blocks and the final stage form a pipeline, so the slowest block sets the result interval. |
+| [2](https://jforozcoo.github.io/vit-by-bit/#sec-part2) | Attention-head pruning | Each pruned head saves 153 cycles of latency wherever it is, but throughput only improves when the busiest block loses a head. Fine-tuned `balanced6` is 1.27× faster at 99.28 %. |
+| [3](https://jforozcoo.github.io/vit-by-bit/#sec-part3) | INT8 quantization | INT8 linear layers cost no measurable accuracy but give only 1.45×, far below 4×, because 58 % of the cycles are spent outside the linear layers. With `balanced6`: 1.89×. |
+| [4](https://jforozcoo.github.io/vit-by-bit/#sec-part4) | As fast as possible (bonus) | Seven steps, each removing the bottleneck left by the previous one (below). |
 
 The Part 4 redesign, step by step (every block keeps two heads, `balanced12`):
 
@@ -71,7 +71,7 @@ The largest gain, Step 3, comes from **utilization rather than more hardware**. 
 design every matrix product has its own multiplier array, and each array is busy only 5–38 % of
 the time. We replaced them with one pool of 20,480 composable multiplier bricks that every state of
 the encoder block shares. Details, the resource accounting and the alternative we explored
-(MonarchAttention) are in [Part 4 of the report](https://wanghley.github.io/vit-by-bit/#sec-part4).
+(MonarchAttention) are in [Part 4 of the report](https://jforozcoo.github.io/vit-by-bit/#sec-part4).
 
 ## Repository layout
 
@@ -148,7 +148,7 @@ python python/eval_fixed.py --case b5_balanced12 --int8 scales_b5_bal --att8 att
 ```
 
 Every command of the report, including Steps 3–6 of Part 4 (build options on `main`), is listed
-in its [Appendix B](https://wanghley.github.io/vit-by-bit/#appendix-b-reproducing-the-results), and
+in its [Appendix B](https://jforozcoo.github.io/vit-by-bit/#appendix-b-reproducing-the-results), and
 [`docs/drop_block/`](docs/drop_block/README.md) has the block-removal study.
 
 ## Building the report
@@ -161,11 +161,15 @@ quarto render report/report.qmd             # website (report.html) and PDF
 quarto render report/report.qmd --to pdf    # PDF only
 ```
 
-The website is deployed to GitHub Pages from the `gh-pages` branch, which holds `report.html` as
-`index.html` and `report.pdf`.
+The website is the official version of the report. On every push to `main` that changes
+`report/` or `assets/`, the workflow
+[`.github/workflows/publish-report.yml`](.github/workflows/publish-report.yml) renders
+`report/report.qmd` with Quarto and publishes `report.html` (as `index.html`) and `report.pdf` to
+GitHub Pages at <https://jforozcoo.github.io/vit-by-bit/>. Pull requests that change the report
+are rendered too, without publishing.
 
 ## Team
 
 Wanghley Soares Martins, Joaquin Orozco Orozco, Giovanni Sirtori, Shaharyar Ahmed Khan Tareen and
 Wen-Yu Teng. The contribution of each member is listed in the
-[report](https://wanghley.github.io/vit-by-bit/#contributions).
+[report](https://jforozcoo.github.io/vit-by-bit/#contributions).
