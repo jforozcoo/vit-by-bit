@@ -22,8 +22,9 @@ abstract: |
   schedule. Pruning heads reduces latency by 153 cycles per removed head, but improves throughput
   only when it shortens the slowest encoder block. INT8 linear layers cost no measurable accuracy
   and give a 1.45× speed-up, well below the 4× increase in linear units, because most cycles are
-  spent in the attention products. Combined with a balanced mask, the provided hardware reaches
-  1.89×. For the bonus part we redesigned the encoder datapath around a single time-shared pool of
+  spent in the attention products. With INT8, balanced pruning and fine-tuning, the provided
+  hardware reaches 1.89× at 99.28 % (three heads per block) and 2.72× at 98.84 % (two heads per
+  block). For the bonus part we redesigned the encoder datapath around a single time-shared pool of
   multipliers, quantized the attention products, overlapped consecutive heads and removed one
   encoder block. The final design classifies an image in **138 cycles (31.2× faster)** at
   **98.56 %** accuracy, with fewer multipliers than the original, and matches its updated golden
@@ -111,11 +112,11 @@ execute:
 <h1 class="hero-title">ViT-by-Bit</h1>
 <p class="hero-subtitle">Accelerating a Vision Transformer in hardware</p>
 <figure class="staircase" aria-labelledby="stair-caption">
-  <figcaption id="stair-caption" class="stair-caption">Clock cycles to classify one MNIST image</figcaption>
-  <p class="stair-legend"><span style="--c:#9CA3AD">Provided</span><span style="--c:#B83240">Part 2, pruning</span><span style="--c:#1E7B4F">Part 3, INT8</span><span style="--c:#2547C9">Part 4, hardware redesign</span></p>
+  <figcaption id="stair-caption" class="stair-caption">Clock cycles to classify one MNIST image, step by step (Part 4)</figcaption>
+  <p class="stair-legend"><span style="--c:#9CA3AD">Provided</span><span style="--c:#B83240">Head pruning</span><span style="--c:#1E7B4F">INT8 linear layers</span><span style="--c:#2547C9">Hardware redesign</span></p>
   <ol>
     <li data-part="base" style="--w:100%;--i:0"><span class="stair-label">Provided design</span><span class="stair-track"><span class="stair-bar"></span><span class="stair-value">4,311</span></span></li>
-    <li data-part="prune" style="--w:57.41%;--i:1"><span class="stair-label">Balanced head pruning</span><span class="stair-track"><span class="stair-bar"></span><span class="stair-value">2,475</span></span></li>
+    <li data-part="prune" style="--w:57.41%;--i:1"><span class="stair-label">Two heads per block</span><span class="stair-track"><span class="stair-bar"></span><span class="stair-value">2,475</span></span></li>
     <li data-part="int8" style="--w:36.81%;--i:2"><span class="stair-label">INT8 linear layers</span><span class="stair-track"><span class="stair-bar"></span><span class="stair-value">1,587</span></span></li>
     <li data-part="redesign" style="--w:4.80%;--i:3"><span class="stair-label">Shared multiplier pool</span><span class="stair-track"><span class="stair-bar"></span><span class="stair-value">207</span></span></li>
     <li data-part="redesign" style="--w:4.24%;--i:4"><span class="stair-label">INT8 attention products</span><span class="stair-track"><span class="stair-bar"></span><span class="stair-value">183</span></span></li>
@@ -192,8 +193,9 @@ asks for can be found.
 
 : Where each deliverable of the project description is answered. {#tbl-roadmap tbl-colwidths="[21,9,42,28]"}
 
-The contributions of each member are listed in [Contributions](#contributions), and Appendix A
-collects every measured configuration in one table.
+The contributions of each member are listed in [Contributions](#contributions). Appendix A
+collects in one table every configuration that we simulated in RTL, and Appendix B lists the
+commands that reproduce them.
 
 # Setup and baseline reproduction {#sec-part0}
 
@@ -604,8 +606,8 @@ Approach
 
 Result
 : INT8 costs no measurable accuracy (99.45 %) and gives 1.45×, far below 4×, because only
-  41.7 % of the cycles are spent in the linear layers. Combined with `balanced6`, the provided
-  hardware reaches 1.89×.
+  41.7 % of the cycles are spent in the linear layers. Combined with `balanced6` and
+  fine-tuning, the provided hardware reaches 1.89× at 99.28 %.
 :::
 
 ## Method
@@ -940,9 +942,10 @@ The arithmetic does not change, so neither does accuracy.
 left to cut latency substantially is to have fewer blocks.
 
 **Change.** We deleted one encoder block (its attention and its MLP) from the trained model and
-fine-tuned for 3 epochs. We tried every block. Without fine-tuning, removing the first block breaks
-the model (35.6 %), while removing a late block costs the least. We removed the fifth block
-(Block 5 in the 1–6 numbering of this report; index 4 in the code).
+fine-tuned for 3 epochs. We tried every block (float accuracy, `docs/drop_block/`). Without
+fine-tuning, removing the first block breaks the model (35.6 %) and the last three cost the least.
+After fine-tuning, the fifth block (index 4 in the code) is the best of these by 0.01 pp, and we
+removed it.
 
 **Gain.** Latency goes from 165 to $5 \times (28 - 1) + 3 = 138$ cycles.
 
@@ -1027,7 +1030,8 @@ The project shows, cycle by cycle, when a model-compression technique becomes a 
   number of blocks.
 
 Combining both techniques on the provided hardware gives a 1.89× speed-up at 99.28 % (`balanced6`,
-fine-tuned, INT8). Our redesigned accelerator reaches **138 cycles per image at 98.56 %, 31.2×
+fine-tuned, INT8), and 2.72× at 98.84 % with two heads per block (`balanced12`, the start of
+Part 4). Our redesigned accelerator reaches **138 cycles per image at 98.56 %, 31.2×
 faster in latency and 25.7× in throughput**, with fewer multipliers than the original.
 
 ## Limitations {.unnumbered}
@@ -1066,25 +1070,40 @@ and the per-block fixed cost are the next bottlenecks.
 
 # Appendix A: Every measured configuration {.unnumbered}
 
-| Step | Configuration | Head mask | Latency | Result interval | Speed-up | Accuracy |
+| Part | Configuration | Head mask | Latency | Result interval | Speed-up | Accuracy |
 |:-:|:--|:--|--:|--:|--:|--:|
 | 0 | Baseline, 16-bit Q4.12 | `keep_all` | 4,311 | 719 | 1.00× | 99.46 % |
-| 1 | Greedy pruning, 16-bit | `prune4` | 3,699 | 719 | 1.17× | 99.00 % |
-| 1 | Greedy pruning, 16-bit | `prune6` | 3,393 | 719 | 1.27× | 98.01 % |
-| 1 | Balanced pruning, 16-bit | `balanced6` | 3,393 | 566 | 1.27× | 93.91 % |
-| 1 | Balanced pruning + FT, 16-bit | `balanced12` | 2,475 | 413 | 1.74× | 98.86 % |
-| 2 | INT8 linear layers | `keep_all` | 2,979 | 497 | 1.45× | 99.45 % |
-| 2 | INT8 + greedy pruning | `prune4` | 2,515 | 497 | 1.71× | 99.03 % |
-| 2 | INT8 + greedy pruning | `prune6` | 2,283 | 497 | 1.89× | 98.03 % |
-| 2 | INT8 + balanced pruning | `balanced6` | 2,283 | 381 | 1.89× | 93.92 % |
-| 2 | INT8 + balanced pruning + FT | `balanced12` | 1,587 | 265 | 2.72× | 98.84 % |
-| 3 | Shared multiplier pool | `balanced12` | 207 | 35 | 20.8× | 98.84 % |
-| 4 | INT8 attention | `balanced12` | 183 | 31 | 23.6× | 98.82 % |
-| 5 | Power-of-two converter shifts | `balanced12` | 183 | 31 | 23.6× | 98.79 % |
-| 6 | Overlapping head schedule | `balanced12` | 165 | 28 | 26.1× | 98.79 % |
-| 7 | Remove one block + FT (5 blocks) | `balanced12` | **138** | **28** | **31.2×** | **98.56 %** |
+| 2 | Greedy pruning, 16-bit | `prune2` | 4,005 | 719 | 1.08× | 99.19 % |
+| 2 | Greedy pruning, 16-bit | `prune4` | 3,699 | 719 | 1.17× | 99.00 % |
+| 2 | Greedy pruning + FT, 16-bit | `prune4` | 3,699 | 719 | 1.17× | 99.38 % |
+| 2 | Greedy pruning, 16-bit | `prune6` | 3,393 | 719 | 1.27× | 98.01 % |
+| 2 | Greedy pruning, 16-bit | `prune8` | 3,087 | 719 | 1.40× | 92.49 % |
+| 2 | Greedy pruning + FT, 16-bit | `prune8` | 3,087 | 719 | 1.40× | 99.24 % |
+| 2 | Greedy pruning, 16-bit | `prune12` | 2,475 | 566 | 1.74× | 75.06 % |
+| 2 | Balanced pruning, 16-bit | `balanced6` | 3,393 | 566 | 1.27× | 93.91 % |
+| 2 | Balanced pruning + FT, 16-bit | `balanced6` | 3,393 | 566 | 1.27× | 99.28 % |
+| 2 | Concentrated pruning, 16-bit | `concentrated6` | 3,393 | 719 | 1.27× | 80.22 % |
+| 2 | Balanced pruning, 16-bit | `balanced12` | 2,475 | 413 | 1.74× | 72.45 % |
+| 2 | Balanced pruning + FT, 16-bit (Step 1) | `balanced12` | 2,475 | 413 | 1.74× | 98.86 % |
+| 3 | INT8, per-channel scales | `keep_all` | 2,979 | 497 | 1.45× | 99.45 % |
+| 3 | INT8, per-tensor scales | `keep_all` | 2,979 | 497 | 1.45× | 99.48 % |
+| 3 | INT8 + greedy pruning | `prune4` | 2,515 | 497 | 1.71× | 99.03 % |
+| 3 | INT8 + greedy pruning | `prune6` | 2,283 | 497 | 1.89× | 98.03 % |
+| 3 | INT8 + balanced pruning | `balanced6` | 2,283 | 381 | 1.89× | 93.92 % |
+| 3 | INT8 + balanced pruning + FT | `balanced6` | 2,283 | 381 | 1.89× | 99.28 % |
+| 4 | INT8 + greedy pruning + FT | `prune13` | 1,471 | 381 | 2.93× | 98.64 % |
+| 4 | INT8 + balanced pruning + FT (Step 2) | `balanced12` | 1,587 | 265 | 2.72× | 98.84 % |
+| 4 | MonarchAttention, INT8 + FT | `balanced12` | 783 | — | 5.51× | 98.84 % |
+| 4 | Shared pool only, 16-bit | `keep_all` | 987 | 165 | 4.37× | 99.46 % |
+| 4 | Shared pool only, INT8 | `keep_all` | 315 | 53 | 13.7× | 99.45 % |
+| 4 | Shared pool only, INT8 + FT | `prune13` | 198 | 44 | 21.8× | 98.64 % |
+| 4 | Shared multiplier pool (Step 3) | `balanced12` | 207 | 35 | 20.8× | 98.84 % |
+| 4 | INT8 attention (Step 4) | `balanced12` | 183 | 31 | 23.6× | 98.82 % |
+| 4 | Power-of-two shifts (Step 5) | `balanced12` | 183 | 31 | 23.6× | 98.79 % |
+| 4 | Overlapped heads (Step 6) | `balanced12` | 165 | 28 | 26.1× | 98.79 % |
+| 4 | Five blocks + FT (Step 7) | `b5_balanced12` | **138** | **28** | **31.2×** | **98.56 %** |
 
-: Experimental results across pruning, quantization and the architectural changes of Part 4. FT = fine-tuned. Speed-up is relative to the baseline latency. {#tbl-all-results tbl-colwidths="[7,37,14,10,10,10,12]"}
+: Every configuration of this report that was simulated in RTL and evaluated on the 10,000 test images. The Part 0–3 rows and the first two Part 4 rows run on the provided encoder block, MonarchAttention on a variant of it with its own attention states, and the remaining rows on the block with the shared multiplier pool. Steps are those of Part 4 (@tbl-part4-steps). FT = fine-tuned (3 epochs). Accuracy is that of the bit-exact hardware model. Speed-up is relative to the baseline latency. A dash means the value was not recorded. {#tbl-all-results tbl-colwidths="[6,38,18,9,10,8,11]"}
 
 # Appendix B: Reproducing the results {.unnumbered}
 

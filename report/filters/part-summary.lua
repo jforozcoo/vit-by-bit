@@ -93,8 +93,11 @@ local function table_lines(tbl)
   for _, body in ipairs(tbl.bodies) do
     for _, row in ipairs(body.body) do lines = lines + row_lines(row, shares) end
   end
-  -- a \small table row with \arraystretch 1.15 is about one text line; add caption and rules
-  return lines + 4
+  -- a \small table row with \arraystretch 1.15 is about one text line; add a one-line
+  -- caption and the rules, plus the extra lines of a longer caption
+  local caption = pandoc.utils.stringify(tbl.caption.long):gsub("%s*{#.*}%s*$", "")  -- drop {#tbl-...}
+  local caption_lines = math.ceil(#caption / LINE_CHARS)
+  return lines + 4 + math.max(0, caption_lines - 1)
 end
 
 function Blocks(blocks)

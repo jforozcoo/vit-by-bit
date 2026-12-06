@@ -18,7 +18,7 @@ ELEC 515 course project, final report
 **[Reproduce](#reproducing-the-results)** &nbsp;•&nbsp;
 **[Build the report](#building-the-report)**
 
-<img src="assets/latency-staircase.svg" alt="Clock cycles to classify one MNIST image: 4,311 for the provided design, 2,475 with balanced head pruning, 1,587 with INT8 linear layers, then 207, 183, 183, 165 and finally 138 cycles with the hardware redesign" width="100%" />
+<img src="assets/latency-staircase.svg" alt="Clock cycles to classify one MNIST image: 4,311 for the provided design, 2,475 with two heads per block, 1,587 with INT8 linear layers, then 207, 183, 183, 165 and finally 138 cycles with the hardware redesign" width="100%" />
 
 </div>
 
