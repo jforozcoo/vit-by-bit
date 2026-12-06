@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from vit_fixed import (
-    BLOCKS, QLAYERS, ROOT, FixedPointViT, att8_shifts, embed, find_input, fixed_weights, float_forward,
+    BLOCKS, HEADS, QLAYERS, ROOT, FixedPointViT, att8_shifts, embed, find_input, fixed_weights, float_forward,
     check_scales_source, float_weights_source, load_float_weights, load_mnist_test, load_scales, pow2_scales,
     quantize_layers, read_head_mask, show, to_fixed,
 )
@@ -109,7 +109,7 @@ def export_golden(model, x_fixed, x_float, w, masks, out_dir, labels, tag):
 def main():
     parser = argparse.ArgumentParser(description="Export Q4.12 weights, test inputs and golden outputs for the RTL testbench.")
     parser.add_argument("--samples", type=int, default=20)
-    parser.add_argument("--cases", nargs="*", default=None, help="head mask names under head_masks/ (default: all)")
+    parser.add_argument("--cases", nargs="*", default=None, help="head mask names under head_masks/ (default: all masks with BLOCKS rows)")
     parser.add_argument("--int8", type=str, nargs="?", const="scales_ptq.npz", default=None, metavar="SCALES",
                         help="also export the LINEAR_INT8 parameters and golden data; SCALES is a name in "
                              "quant/ or a path (default scales_ptq.npz)")
@@ -126,7 +126,10 @@ def main():
         raise SystemExit("--samples must be between 1 and 10000 (the MNIST test set)")
 
     # Check every input before anything is written.
-    cases = args.cases or sorted(p.stem for p in MASK_DIR.glob("*.txt"))
+    # By default, every mask written for this number of blocks: the b5_* masks are only
+    # exported with VIT_BLOCKS=5, and the 6-block masks only without it.
+    cases = args.cases or sorted(p.stem for p in MASK_DIR.glob("*.txt")
+                                 if len(p.read_text().split()) == BLOCKS * HEADS)
     if "int8" in cases:
         raise SystemExit("rename head_masks/int8.txt: the name int8 is used by the INT8 golden data (data/int8/)")
     masks = {}
