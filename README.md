@@ -101,12 +101,23 @@ vit-by-bit/
 ## Reproducing the results
 
 Set up the conda environment and Verilator 5 as described in the
-[project guide](docs/project-guide.md#part-0-setup-and-baseline-reproduction-10-), then run from the
-repository root:
+[project guide](docs/project-guide.md#part-0-setup-and-baseline-reproduction-10-):
 
 ```bash
 conda env create -f environment.yml
 conda activate vit-accel
+```
+
+`main` always builds the Part 4 multiplier pool, so its simulation reports the Part 4 cycle
+counts. Parts 0–3 measure the provided serial RTL, kept as the tag `serial-design`; accuracy is
+the same on both. Run Parts 0–3 in a second working copy:
+
+```bash
+git worktree add ../vit-by-bit-serial serial-design
+cp head_masks/*.txt ../vit-by-bit-serial/head_masks/
+rm ../vit-by-bit-serial/head_masks/b5_*.txt      # the 5-block masks belong to Part 4
+cp checkpoint/*.pt ../vit-by-bit-serial/checkpoint/
+cd ../vit-by-bit-serial
 
 # Part 0: baseline (RESULT: PASS, latency_single_image = 4311 cycles)
 python python/export_float_weights.py
@@ -120,7 +131,10 @@ python python/experiment.py quantization --weights both
 python python/experiment.py combined --mask prune4 --weights both
 ```
 
-The final design (Part 4, Step 7: five blocks with two heads each) is rebuilt with:
+The final design (Part 4, Step 7: five blocks with two heads each) is rebuilt on `main`, from the
+repository root. The fine-tuned checkpoints used in the report are in `checkpoint/`; skip the
+`drop_block.py` line to reproduce the exact numbers (fine-tuning again gives slightly different
+weights).
 
 ```bash
 python python/drop_block.py ft --block 4 --config balanced12 --epochs 3   # run with VIT_BLOCKS unset
@@ -133,8 +147,8 @@ python python/export_rtl_data.py --samples 20 --int8 scales_b5_bal --att8 att8_b
 python python/eval_fixed.py --case b5_balanced12 --int8 scales_b5_bal --att8 att8_b5_bal --shift-scales
 ```
 
-Every command of the report is listed in its
-[Appendix B](https://wanghley.github.io/vit-by-bit/#appendix-b-reproducing-the-results), and
+Every command of the report, including Steps 3–6 of Part 4 (build options on `main`), is listed
+in its [Appendix B](https://wanghley.github.io/vit-by-bit/#appendix-b-reproducing-the-results), and
 [`docs/drop_block/`](docs/drop_block/README.md) has the block-removal study.
 
 ## Building the report

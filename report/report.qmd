@@ -213,7 +213,8 @@ We set up the environment on Ubuntu under Windows Subsystem for Linux 2 (WSL2), 
 conda environment `vit-accel` (Python with `numpy`, `torch` and `torchvision`; Verilator 5; `make`
 and a C++ compiler). We kept the project inside the Linux home folder, as recommended, so that
 Verilator builds quickly. The baseline is the full model: 16-bit Q4.12 fixed-point arithmetic, all
-24 attention heads kept and one linear unit per linear layer. We ran:
+24 attention heads kept and one linear unit per linear layer. We ran the following commands on the
+provided RTL, which the repository keeps as the tag `serial-design` (Appendix B):
 
 ```bash
 python python/export_float_weights.py          # checkpoint to weights_float/
@@ -1087,19 +1088,37 @@ and the per-block fixed cost are the next bottlenecks.
 
 # Appendix B: Reproducing the results {.unnumbered}
 
-All commands run from the project folder after `conda activate vit-accel`. The experiment
-runner `python/experiment.py` wraps the same commands. For each run it saves the console log, a
-`summary.csv` and the artifacts under `results/experiments/`, and it updates the leaderboard
-(`leaderboard.md`) in the same folder.
+All commands run from the project folder after `conda activate vit-accel`. The comments give the
+latency and result interval that `run_sim.sh` reports. The head masks and the fine-tuned
+checkpoints used in this report are in `head_masks/` and `checkpoint/`. Fine-tuning again gives
+slightly different weights, so the `finetune.py` and `drop_block.py` lines can be skipped to
+reproduce the exact numbers.
+
+**Which RTL.** On `main` the shared multiplier pool of Part 4 is always built, so `run_sim.sh`
+there reports the Part 4 cycle counts (for example 987 cycles instead of 4,311 for the baseline).
+Parts 0–3 measure the provided serial RTL, kept as the tag `serial-design`. Accuracy is the same on
+both, because the pool is bit-exact. Parts 0–3 therefore run in a second working copy:
 
 ```bash
-# Part 0: baseline
+git worktree add ../vit-by-bit-serial serial-design
+cp head_masks/*.txt ../vit-by-bit-serial/head_masks/
+rm ../vit-by-bit-serial/head_masks/b5_*.txt      # the 5-block masks belong to Part 4
+cp checkpoint/*.pt ../vit-by-bit-serial/checkpoint/
+cd ../vit-by-bit-serial
+```
+
+**Parts 0–3** (in `../vit-by-bit-serial`). The experiment runner `python/experiment.py` wraps
+the same commands. For each run it saves the console log, a `summary.csv` and the artifacts under
+`results/experiments/`, and it updates the leaderboard (`leaderboard.md`) in the same folder.
+
+```bash
+# Part 0: baseline                                              4,311 / 719
 python python/export_float_weights.py
 python python/export_rtl_data.py --samples 20
 python python/eval_fixed.py
 ./run_sim.sh
 
-# Part 2: rank heads, prune, evaluate and simulate a mask
+# Part 2: rank heads, prune, evaluate and simulate a mask       prune4: 3,699 / 719
 python python/head_pruning.py --prune 4
 python python/export_rtl_data.py --samples 20
 python python/eval_fixed.py --case prune4
@@ -1111,20 +1130,33 @@ python python/export_float_weights.py --checkpoint ViT_model_ft_prune4.pt
 python python/export_rtl_data.py --samples 20
 python python/eval_fixed.py --case prune4
 ./run_sim.sh prune4
+# the same for balanced6 and balanced12 (ViT_model_ft_balanced12.pt is the start of Part 4)
+python python/finetune.py --mask balanced12 --out_checkpoint ViT_model_ft_balanced12.pt
 
-# Part 3: INT8 PTQ, per-channel and per-tensor weight scales
+# Part 3: INT8 PTQ of the original checkpoint                   2,979 / 497
+python python/export_float_weights.py
 python python/quantize_ptq.py
 python python/export_rtl_data.py --samples 20 --int8
 python python/eval_fixed.py --int8
 ./run_sim.sh --int8
+# per-tensor weight scales
 python python/quantize_ptq.py --per_tensor_weights --out scales_ptq_per_tensor
 python python/export_rtl_data.py --samples 20 --int8 scales_ptq_per_tensor
 python python/eval_fixed.py --int8 scales_ptq_per_tensor
 ./run_sim.sh --int8
 
-# Part 3: INT8 combined with a mask
+# Part 3: INT8 (per-channel) combined with a mask               prune4: 2,515 / 497
+python python/export_rtl_data.py --samples 20 --int8
 python python/eval_fixed.py --case prune4 --int8
 ./run_sim.sh --int8 prune4
+
+# Part 3: INT8 with a fine-tuned mask: calibrate on that checkpoint
+#                                                               balanced6: 2,283 / 381
+python python/export_float_weights.py --checkpoint ViT_model_ft_balanced6.pt
+python python/quantize_ptq.py --checkpoint ViT_model_ft_balanced6.pt --out scales_ft_balanced6
+python python/export_rtl_data.py --samples 20 --int8 scales_ft_balanced6
+python python/eval_fixed.py --case balanced6 --int8 scales_ft_balanced6
+./run_sim.sh --int8 balanced6
 
 # The same workflows through the experiment runner
 python python/experiment.py baseline
@@ -1133,8 +1165,41 @@ python python/experiment.py quantization --weights both
 python python/experiment.py combined --mask prune4 --weights both
 ```
 
-**Part 4.** The same export, evaluation and simulation commands apply to every Part 4 design.
-Steps 3–7 are consecutive commits on the branch `feat/wanghley-shared-multiplier-pool`:
+**Part 4** (back in the project folder, on `main`). Steps 3–6 are build options of the same RTL,
+selected by the export and by `run_sim.sh`. All of them start from the fine-tuned `balanced12`
+checkpoint (Step 2: 1,587 / 265 cycles on `serial-design`, with the same INT8 commands as for
+`balanced6` above).
+
+```bash
+python python/export_float_weights.py --checkpoint ViT_model_ft_balanced12.pt
+python python/quantize_ptq.py --checkpoint ViT_model_ft_balanced12.pt --out scales_ft_balanced12
+python python/calibrate_att8.py --checkpoint ViT_model_ft_balanced12.pt \
+  --mask balanced12 --out att8_balanced12
+
+# Step 3: shared multiplier pool                                207 / 35
+python python/export_rtl_data.py --samples 20 --int8 scales_ft_balanced12 --cases balanced12
+./run_sim.sh --int8 balanced12
+python python/eval_fixed.py --case balanced12 --int8 scales_ft_balanced12
+
+# Step 4: + INT8 attention products                             183 / 31
+python python/export_rtl_data.py --samples 20 --int8 scales_ft_balanced12 \
+  --att8 att8_balanced12 --cases balanced12
+./run_sim.sh --int8 balanced12
+python python/eval_fixed.py --case balanced12 --int8 scales_ft_balanced12 --att8 att8_balanced12
+
+# Step 5: + power-of-two conversion scales (shifts)             183 / 31
+python python/export_rtl_data.py --samples 20 --int8 scales_ft_balanced12 \
+  --att8 att8_balanced12 --shift-scales --cases balanced12
+./run_sim.sh --int8 balanced12
+python python/eval_fixed.py --case balanced12 --int8 scales_ft_balanced12 \
+  --att8 att8_balanced12 --shift-scales
+
+# Step 6: + overlapping consecutive heads                       165 / 28
+./run_sim.sh --int8 --overlap balanced12
+```
+
+Each step was added as one commit, and the commits are consecutive on `main` (the development
+branch is archived as the tag `archive/feat-wanghley-shared-multiplier-pool`):
 
 - `e9704b8`: the shared multiplier pool (Step 3).
 - `77fb67c`: INT8 attention products (Step 4).
@@ -1144,12 +1209,12 @@ Steps 3–7 are consecutive commits on the branch `feat/wanghley-shared-multipli
   (Step 7).
 
 MonarchAttention is on the branch `perf/joaquin-part4` and is simulated with
-`./run_sim.sh --monarch`. The final design (five blocks, `balanced12`) is rebuilt as follows. The
-fine-tuning step runs with `VIT_BLOCKS` unset, and the removed block is index 4 in the code
-(Block 5 in this report).
+`./run_sim.sh --monarch`. The final design (Step 7: five blocks, `balanced12`) is rebuilt as
+follows. The fine-tuning step runs with `VIT_BLOCKS` unset, and the removed block is index 4 in
+the code (Block 5 in this report).
 
 ```bash
-# Part 4: final design, 5 blocks with 2 heads each
+# Step 7: final design, 5 blocks with 2 heads each              138 / 28
 python python/drop_block.py ft --block 4 --config balanced12 --epochs 3
 export VIT_BLOCKS=5
 python python/export_float_weights.py --checkpoint ViT_model_drop4_balanced12.pt
