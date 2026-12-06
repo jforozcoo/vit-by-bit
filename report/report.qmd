@@ -1052,13 +1052,13 @@ and the per-block fixed cost are the next bottlenecks.
 
 | Member | Contributions |
 |:--|:--|
-| Wanghley Soares Martins | Designed and implemented the shared multiplier pool (Part 4, Step 3), the largest speed-up of the project. Implemented head importance, the INT8 weight scales and the experiment runner, and ran the simulations of every combination of head-pruning mask, fine-tuning and quantization setting (about 20 hours). Created the Quarto template and wrote the report. |
-| Joaquin Orozco Orozco | Led Parts 1 to 3: the hardware and timing analysis, attention-head pruning and INT8 quantization. Implemented Steps 4 to 7 of Part 4 (INT8 attention products, shift-only conversions, overlapped heads and the removal of one encoder block) and explored MonarchAttention. Made every result reproducible (Appendix B) and published the report. |
-| Giovanni Sirtori | Wrote the INT8 quantization section (Part 3) and contributed its final script and head masks. |
-| Shaharyar Ahmed Khan Tareen | Helped write Parts 0 and 1, restructure the report and draw the block diagrams. Prepared the presentation slides. |
-| Wen-Yu Teng | Implemented the attention-head pruning code, the Part 2 masks and a batch runner for Part 2. Helped restructure the report and prepare the slides. |
+| Wanghley Soares Martins | Designed and implemented the shared multiplier pool (Part 4, Step 3). Implemented head importance, the INT8 weight scales and the experiment runner. Created the Quarto template and wrote the final report. |
+| Joaquin Orozco Orozco | Implemented head pruning and INT8 quantization, ran the Part 2 and Part 3 experiments and wrote the Part 1 timing analysis. Proposed and implemented Steps 4 to 7 of Part 4 and explored MonarchAttention. Made the results reproducible and published the report. |
+| Giovanni Sirtori | Set up the shared report draft and wrote its Part 3 section. Contributed the final Part 3 script and head masks. |
+| Shaharyar Ahmed Khan Tareen | Wrote the introduction and Part 0 of the report draft. |
+| Wen-Yu Teng | Implemented the attention-head pruning code, the Part 2 masks and a batch runner, and wrote the Part 2 section of the report draft. |
 
-: Contributions of each group member. Every member also implemented Parts 0–3 of the assignment. {#tbl-contributions tbl-colwidths="[33,67]"}
+: Contributions of each group member. {#tbl-contributions tbl-colwidths="[33,67]"}
 
 # References {.unnumbered}
 
