@@ -12,7 +12,7 @@ author:
   - name: "Giovanni Sirtori"
   - name: "Shaharyar Ahmed Khan Tareen"
   - name: "Wen-Yu Teng"
-date: last-modified
+date: 2026-12-06
 date-format: "MMMM D, YYYY"
 abstract: |
   We study how two model-compression techniques, attention-head pruning and INT8 post-training
