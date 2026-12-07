@@ -1054,8 +1054,8 @@ and the per-block fixed cost are the next bottlenecks.
 |:--|:--|
 | Wanghley Soares Martins | Ran Part 4 speed-up experiments and designed and implemented the shared multiplier pool (Step 3). Implemented head importance, the INT8 weight scales and the experiment runner. Created the Quarto template and wrote the final report. |
 | Joaquin Orozco Orozco | Implemented head pruning and INT8 quantization, ran the Part 2 and Part 3 experiments and wrote the Part 1 timing analysis. Ran additional Part 4 speed-up experiments: proposed and implemented Steps 4 to 7 and explored MonarchAttention. Made the results reproducible and published the report. |
-| Giovanni Sirtori | Set up the shared report draft and wrote its Part 3 section. Contributed the final Part 3 script and head masks. |
-| Shaharyar Ahmed Khan Tareen | Wrote the introduction and the Part 0 and Part 1 sections of the report draft. Prepared presentation slides. |
+| Giovanni Sirtori | Reconstructed the RTL into synthesizable datapath slices and ran a Genus PPA comparison of the original and shared-pool designs (not included in this report). Set up the shared report draft, wrote its Part 3 section and contributed the final Part 3 script and head masks. |
+| Shaharyar Ahmed Khan Tareen | Wrote the introduction and the Part 0 and Part 1 sections of the report draft. Worked on the block diagrams and prepared presentation slides. |
 | Wen-Yu Teng | Implemented the attention-head pruning code, the Part 2 masks and a batch runner, and wrote the Part 2 section of the report draft. Helped restructure the report and prepare the slides. |
 
 : Contributions of each group member. All five members also implemented Parts 0 to 3. {#tbl-contributions tbl-colwidths="[33,67]"}
