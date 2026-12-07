@@ -30,7 +30,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Quarto looks up the TinyTeX release through the GitHub API; without a
+      # token that call is rate-limited per runner IP and can fail with 403
       - uses: quarto-dev/quarto-actions/setup@v2
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
           version: 1.11.9
           tinytex: true
